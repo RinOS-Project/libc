@@ -1689,19 +1689,7 @@ static inline gid_t getegid(void) {
 #ifndef __GETGROUPS_DEFINED
 #define __GETGROUPS_DEFINED
 static inline int getgroups(int size, gid_t list[]) {
-    RinSupplementaryGroupsUserV2 request;
-    if (size < 0) {
-        errno = EINVAL;
-        return -1;
-    }
-    __rin_account_zero(&request, sizeof(request));
-    request.struct_size = sizeof(request);
-    request.version = __RIN_SUPPLEMENTARY_GROUPS_USER_VERSION;
-    request.operation = __RIN_SUPPLEMENTARY_GROUPS_OPERATION_GET;
-    request.group_count = (uint32_t)size;
-    request.groups_address = (uint64_t)(uintptr_t)list;
-    return __rin_group_count_result(_RIN_CREDENTIAL_SYSCALL1(
-        RIN_SYS_CREDENTIAL_GROUPS_SET, &request));
+    return __rin_getgroups_checked(size, list);
 }
 #endif /* __GETGROUPS_DEFINED */
 

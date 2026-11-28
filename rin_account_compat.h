@@ -182,6 +182,50 @@ static inline int __rin_group_count_result(intptr_t result)
     return (int)result;
 }
 
+static inline void __rin_account_zero(void* value, size_t size);
+
+static inline int __rin_getgroups_checked(int size, gid_t list[])
+{
+    RinSupplementaryGroupsUserV2 request;
+    intptr_t result;
+    uint32_t index;
+    if (size < 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (size != 0 && !list) {
+        errno = EFAULT;
+        return -1;
+    }
+    __rin_account_zero(&request, sizeof(request));
+    request.struct_size = sizeof(request);
+    request.version = __RIN_SUPPLEMENTARY_GROUPS_USER_VERSION;
+    request.operation = __RIN_SUPPLEMENTARY_GROUPS_OPERATION_GET;
+    request.group_count = (uint32_t)size;
+    request.groups_address = (uint64_t)(uintptr_t)list;
+    result = _RIN_CREDENTIAL_SYSCALL1(RIN_SYS_CREDENTIAL_GROUPS_SET,
+                                     &request);
+    if (result < 0) {
+        errno = __rin_account_errno(result);
+        return -1;
+    }
+    if ((uint64_t)result > __RIN_CREDENTIALS_MAX_GROUPS ||
+        (size != 0 && result > size)) {
+        errno = EIO;
+        return -1;
+    }
+    for (index = 0u; size != 0 && index < (uint32_t)result; ++index) {
+        uint32_t prior;
+        for (prior = 0u; prior < index; ++prior) {
+            if ((uint32_t)list[prior] == (uint32_t)list[index]) {
+                errno = EIO;
+                return -1;
+            }
+        }
+    }
+    return (int)result;
+}
+
 static inline void __rin_account_zero(void* value, size_t size)
 {
     uint8_t* bytes = (uint8_t*)value;
