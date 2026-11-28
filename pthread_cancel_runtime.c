@@ -826,16 +826,16 @@ void __rin_pthread_async_cancel_resume(void) {
  * early wake never loses a cancellation.  Production pthread_exit never
  * returns. */
 void __rin_pthread_async_cancel_handler(int sig) {
+    int saved_errno;
     pthread_t self;
     RinPthreadCancelRecord* record;
-    int saved_errno;
     if (sig != RIN_PTHREAD_CANCEL_SIGNAL) return;
     if (__atomic_load_n(&g_rin_pthread_cancel_async_count,
                         __ATOMIC_ACQUIRE) == 0)
         return;
+    saved_errno = errno;
     self = _RIN_PTHREAD_CANCEL_SELF();
     record = rin_pthread_cancel_self_cached(self);
-    saved_errno = errno;
     if (record != NULL) {
         if (rin_pthread_cancel_async_deliverable(record)) {
             errno = saved_errno;
@@ -934,10 +934,10 @@ int pthread_setcanceltype(int type, int* oldtype) {
 }
 
 int pthread_cancel(pthread_t thread) {
+    int saved_errno = errno;
     pthread_t self = _RIN_PTHREAD_CANCEL_SELF();
     RinPthreadCancelRecord* record;
     int should_wake = 0;
-    int saved_errno = errno;
     if (thread == 0u) {
         errno = saved_errno;
         return ESRCH;
@@ -1037,10 +1037,10 @@ int rin_pthread_cancel_pending_enabled(pthread_t thread) {
 }
 
 void __rin_pthread_cancel_point(void) {
+    int saved_errno = errno;
     pthread_t self = _RIN_PTHREAD_CANCEL_SELF();
     RinPthreadCancelRecord* record =
         rin_pthread_cancel_self_cached(self);
-    int saved_errno = errno;
     if (record == NULL)
         record = rin_pthread_cancel_register_self(self);
     if (record != NULL &&
@@ -1121,10 +1121,10 @@ void rin_pthread_cancel_run_cleanups(pthread_t thread) {
 }
 
 void pthread_testcancel(void) {
+    int saved_errno = errno;
     pthread_t self = _RIN_PTHREAD_CANCEL_SELF();
     RinPthreadCancelRecord* record =
         rin_pthread_cancel_self_cached(self);
-    int saved_errno = errno;
     if (record == NULL)
         record = rin_pthread_cancel_register_self(self);
     if (record != NULL && rin_pthread_cancel_consume_enabled(record)) {
