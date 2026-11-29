@@ -3583,6 +3583,10 @@ void* rin_user_allocator_malloc(size_t size)
         }
         if (result) return result;
         if (attempt == 0u) rin_user_allocator_trim();
+        else if (rin_runtime_allocator_failure_context)
+            rin_runtime_allocator_failure_context(
+                0x600u, (uintptr_t)map, size, class_index, cache_enabled,
+                attempt);
     }
     return NULL;
 }
