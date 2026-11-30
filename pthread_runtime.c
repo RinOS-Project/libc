@@ -16,6 +16,8 @@
 #include "stdlib.h"
 #include "string.h"
 #include "unistd.h"
+#include "time.h"
+#include "signal.h"
 #include "linux/rseq.h"
 #include <rin/syscall_abi.h>
 #include <rin/thread/control_abi.h>
