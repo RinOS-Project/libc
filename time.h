@@ -403,6 +403,13 @@ struct sigevent {
 #if defined(RIN_USERSPACE) && defined(__RIN_TIME_POSIX_VISIBLE) && \
     !defined(RIN_TIMER_THREAD_RUNTIME_DECLS) && !defined(MIDL_PASS)
 #define RIN_TIMER_THREAD_RUNTIME_DECLS 1
+/* Strong providers are always present in a runtime build, so the weak-null
+ * check only applies to consumers that link without the runtime. */
+#if defined(RIN_TIMER_THREAD_RUNTIME)
+#define _RIN_TIMER_THREAD_PRESENT(function) 1
+#else
+#define _RIN_TIMER_THREAD_PRESENT(function) ((function) != 0)
+#endif
 #if defined(RIN_TIMER_THREAD_RUNTIME)
 extern int rin_timer_thread_register(timer_t timer_id,
                                      void (*function)(union sigval),
@@ -1560,7 +1567,7 @@ static inline int timer_create(clockid_t clock_id,
     created_id = (timer_t)result;
 #if defined(RIN_USERSPACE)
     if (notify == SIGEV_THREAD) {
-        int registration_error = rin_timer_thread_register
+        int registration_error = _RIN_TIMER_THREAD_PRESENT(rin_timer_thread_register)
             ? rin_timer_thread_register(created_id, thread_function,
                                         thread_value, thread_attributes)
             : EAGAIN;
@@ -1760,7 +1767,8 @@ static inline int timer_delete(timer_t timer_id) {
         return -1;
     }
 #if defined(RIN_USERSPACE)
-    if (rin_timer_thread_unregister) rin_timer_thread_unregister(timer_id);
+    if (_RIN_TIMER_THREAD_PRESENT(rin_timer_thread_unregister))
+        rin_timer_thread_unregister(timer_id);
 #endif
     return 0;
 #else
