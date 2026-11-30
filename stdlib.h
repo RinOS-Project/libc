@@ -629,8 +629,9 @@ static inline int clearenv(void) {
                entry[name_length] != '=')
             ++name_length;
         if (name_length == 32768u) {
+            /* Nothing has been allocated yet, so there is nothing to release. */
             errno = E2BIG;
-            goto snapshot_failure;
+            return -1;
         }
         if (entry[name_length] != '=' || name_length == 0u) continue;
         if (name_count >= SIZE_MAX / sizeof(*names) ||
