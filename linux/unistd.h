@@ -331,6 +331,11 @@
 
 #endif /* x86 32-bit */
 
+#if defined(__x86_64__) && defined(__SIZEOF_POINTER__) && \
+    __SIZEOF_POINTER__ == 8
+#define LINUX_NR_migrate_pages 256
+#endif
+
 /* __NR_* dispatch aliases are defined once by sys/syscall.h.  Linux numeric
  * source references remain available separately as LINUX_NR_* above. */
 
