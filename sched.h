@@ -466,6 +466,8 @@ static inline int _rin_sched_policy_priority_valid(int policy,
             return priority == 0;
         case SCHED_FIFO:
         case SCHED_RR:
+        /* DEADLINE shares the RT range advertised by sched_get_priority_min/max. */
+        case SCHED_DEADLINE:
             return priority >= 1 && priority <= 99;
         default:
             return 0;
