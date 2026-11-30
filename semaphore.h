@@ -242,7 +242,11 @@ static inline int __rin_sem_clockwait_impl(
     int deadline_checked = 0;
     __rin_pthread_cancel_point_if_linked();
     if (!sem || (clock_id != RIN_CLOCK_ID_REALTIME &&
-                 clock_id != RIN_CLOCK_ID_MONOTONIC)) {
+                 clock_id != RIN_CLOCK_ID_MONOTONIC) ||
+        (abstime && (abstime->tv_nsec < 0 ||
+                     abstime->tv_nsec >= 1000000000L))) {
+        /* A timeout with out-of-range nanoseconds is rejected on every path,
+         * even when the semaphore is available (POSIX EINVAL). */
         errno = EINVAL;
         return -1;
     }
