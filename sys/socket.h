@@ -11,6 +11,12 @@
     !defined(_RIN_SOCKET_SYSCALL3) && !defined(_RIN_SOCKET_SYSCALL4) && \
     !defined(_RIN_SOCKET_SYSCALL5) && !defined(_RIN_SOCKET_SYSCALL6)
 #include_next <sys/socket.h>
+/* The host sys/socket.h does not define the IPv4 address types that the RinOS
+ * arpa/inet.h and netinet/in.h helpers rely on.  Provide the same ABI here
+ * unless the host netinet/in.h has already supplied it. */
+#if !defined(_NETINET_IN_H)
+#include <netinet/in.h>
+#endif
 #else
 
 #ifndef _SYS_SOCKET_H
