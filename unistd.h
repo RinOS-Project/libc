@@ -618,12 +618,8 @@ static inline ssize_t pwrite64(int fd, const void* buf, size_t count,
     return _rin_unistd_positional_io(fd, buf, count, (int64_t)offset, 1);
 }
 
-#if defined(_RIN_UNISTD_POSIX_CLOSE_VISIBLE)
-#ifndef POSIX_CLOSE_RESTART
-/* RinOS closes descriptors synchronously and never restarts close on signals. */
-#define POSIX_CLOSE_RESTART 0
-#endif
-
+/* close() is POSIX.1-2008 base, like read() and write(); only the
+ * POSIX.1-2024 posix_close() family is gated by _RIN_UNISTD_POSIX_CLOSE_VISIBLE. */
 static inline int close(int fd) {
     __rin_pthread_cancel_point_if_linked();
     int rc = _rin_unistd_status(_RIN_UNISTD_SYSCALL1(
@@ -631,6 +627,12 @@ static inline int close(int fd) {
     __rin_pthread_cancel_point_if_linked();
     return rc;
 }
+
+#if defined(_RIN_UNISTD_POSIX_CLOSE_VISIBLE)
+#ifndef POSIX_CLOSE_RESTART
+/* RinOS closes descriptors synchronously and never restarts close on signals. */
+#define POSIX_CLOSE_RESTART 0
+#endif
 
 /* POSIX.1-2024 posix_close(). POSIX_CLOSE_RESTART is zero on RinOS, so
  * the syscall completes atomically with respect to signal delivery. Invalid
