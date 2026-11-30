@@ -25,7 +25,8 @@
 #include "../signal.h"
 #include "../internal/pthread_cancel_point.h"
 
-#if defined(__RIN_FEATURES_DEFAULT) || defined(__RIN_FEATURES_GNU) || \
+#if defined(RIN_PTHREAD_RUNTIME_IMPLEMENTATION) || \
+    defined(__RIN_FEATURES_DEFAULT) || defined(__RIN_FEATURES_GNU) || \
     (defined(_POSIX_C_SOURCE) && _POSIX_C_SOURCE >= 200809L) || \
     (defined(_XOPEN_SOURCE) && _XOPEN_SOURCE >= 600)
 #define __RIN_WAITID_VISIBLE 1
