@@ -1040,6 +1040,231 @@ static int rin_wprintf_float_formatted(
     return 0;
 }
 
+/* POSIX positional arguments for the wide printf family (%n$, *m$, .*m$).  The
+ * wide engine plans a positional format before any output, exactly as the
+ * narrow engine does: each referenced argument is fetched once, in index order,
+ * with the C type its conversion implies.  Sequential formats keep the original
+ * path.  Mixing, index gaps, type conflicts on one index, and %w width
+ * modifiers inside a positional format fail with EINVAL. */
+#define RIN_WPOS_MAX 64u
+
+typedef enum rin_wpos_type {
+    RIN_WPOS_NONE = 0,
+    RIN_WPOS_INT,
+    RIN_WPOS_LONG,
+    RIN_WPOS_LLONG,
+    RIN_WPOS_INTMAX,
+    RIN_WPOS_PTRDIFF,
+    RIN_WPOS_UINT,
+    RIN_WPOS_ULONG,
+    RIN_WPOS_ULLONG,
+    RIN_WPOS_UINTMAX,
+    RIN_WPOS_SIZE,
+    RIN_WPOS_DOUBLE,
+    RIN_WPOS_LDOUBLE,
+    RIN_WPOS_POINTER
+} rin_wpos_type;
+
+typedef union rin_wpos_slot {
+    intmax_t s;
+    uintmax_t u;
+    double d;
+    long double ld;
+    void* p;
+} rin_wpos_slot;
+
+typedef struct rin_wpos_plan {
+    int positional;
+    unsigned int count;
+    unsigned char types[RIN_WPOS_MAX];
+    rin_wpos_slot slots[RIN_WPOS_MAX];
+} rin_wpos_plan;
+
+/* Parses "digits$" starting at *offset.  Returns the 1-based index and moves
+ * *offset past the '$', or returns 0 and leaves *offset unchanged. */
+static unsigned int rin_wpos_index_at(const wchar_t* format, size_t* offset) {
+    size_t p = *offset;
+    unsigned long value = 0u;
+    if (format[p] < L'1' || format[p] > L'9') return 0u;
+    while (format[p] >= L'0' && format[p] <= L'9') {
+        value = value * 10u + (unsigned long)(format[p] - L'0');
+        if (value > RIN_WPOS_MAX) return RIN_WPOS_MAX + 1u;
+        ++p;
+    }
+    if (format[p] != L'$') return 0u;
+    *offset = p + 1u;
+    return (unsigned int)value;
+}
+
+static int rin_wpos_type_for(uint32_t conversion, int length) {
+    /* length codes follow rin_wprintf_format: 0 none, 1 l, 2 ll, 3 z, 4 L,
+     * 5 h, 6 hh, 7 j, 8 t. */
+    switch (conversion) {
+        case 'd': case 'i':
+            if (length == 0 || length == 5 || length == 6) return RIN_WPOS_INT;
+            if (length == 1) return RIN_WPOS_LONG;
+            if (length == 3 || length == 8) return RIN_WPOS_PTRDIFF;
+            if (length == 7) return RIN_WPOS_INTMAX;
+            return RIN_WPOS_LLONG;
+        case 'u': case 'o': case 'x': case 'X': case 'b': case 'B':
+            if (length == 0) return RIN_WPOS_UINT;
+            if (length == 5 || length == 6) return RIN_WPOS_INT;
+            if (length == 1) return RIN_WPOS_ULONG;
+            if (length == 3 || length == 8) return RIN_WPOS_SIZE;
+            if (length == 7) return RIN_WPOS_UINTMAX;
+            return RIN_WPOS_ULLONG;
+        case 'c': case 'C':
+            return RIN_WPOS_INT;
+        case 's': case 'S': case 'p': case 'n':
+            return RIN_WPOS_POINTER;
+        case 'a': case 'A': case 'e': case 'E': case 'f': case 'F': case 'g': case 'G':
+            return length == 4 ? RIN_WPOS_LDOUBLE : RIN_WPOS_DOUBLE;
+        default:
+            return RIN_WPOS_NONE;
+    }
+}
+
+static int rin_wpos_note(rin_wpos_plan* plan, unsigned int index, int type) {
+    if (index == 0u || index > RIN_WPOS_MAX || type == RIN_WPOS_NONE) return -1;
+    if (plan->types[index - 1u] != 0u && plan->types[index - 1u] != (unsigned char)type)
+        return -1;
+    plan->types[index - 1u] = (unsigned char)type;
+    if (index > plan->count) plan->count = index;
+    return 0;
+}
+
+/* Decides whether the format is positional.  Returns -1 (EINVAL) for an
+ * invalid positional format; a format that fails to parse before any positional
+ * conversion is left to the sequential parser, which reports its own errors. */
+static int rin_wpos_plan_format(const wchar_t* format, rin_wpos_plan* plan) {
+    size_t offset = 0u;
+    int positional_seen = 0;
+    int sequential_seen = 0;
+    plan->positional = 0;
+    plan->count = 0u;
+    for (unsigned int i = 0u; i < RIN_WPOS_MAX; ++i) plan->types[i] = 0u;
+    while (offset < RIN_WPRINTF_FORMAT_LIMIT && format[offset] != L'\0') {
+        unsigned int index;
+        unsigned int width_index = 0u;
+        unsigned int precision_index = 0u;
+        int length = 0;
+        uint32_t conversion;
+        int failed = 0;
+        if (format[offset] != L'%') {
+            ++offset;
+            continue;
+        }
+        ++offset;
+        if (format[offset] == L'%') {
+            ++offset;
+            continue;
+        }
+        index = rin_wpos_index_at(format, &offset);
+        if (index > RIN_WPOS_MAX) return -1;
+        if (index != 0u) positional_seen = 1;
+        else sequential_seen = 1;
+        while (format[offset] == L'-' || format[offset] == L'+' ||
+               format[offset] == L' ' || format[offset] == L'0' ||
+               format[offset] == L'#')
+            ++offset;
+        if (format[offset] == L'*') {
+            ++offset;
+            width_index = rin_wpos_index_at(format, &offset);
+            if (width_index > RIN_WPOS_MAX) return -1;
+            if (width_index != 0u) positional_seen = 1;
+            else sequential_seen = 1;
+        } else {
+            while (format[offset] >= L'0' && format[offset] <= L'9') ++offset;
+        }
+        if (format[offset] == L'.') {
+            ++offset;
+            if (format[offset] == L'*') {
+                ++offset;
+                precision_index = rin_wpos_index_at(format, &offset);
+                if (precision_index > RIN_WPOS_MAX) return -1;
+                if (precision_index != 0u) positional_seen = 1;
+                else sequential_seen = 1;
+            } else {
+                while (format[offset] >= L'0' && format[offset] <= L'9') ++offset;
+            }
+        }
+        if (format[offset] == L'l') {
+            length = 1;
+            ++offset;
+            if (format[offset] == L'l') { length = 2; ++offset; }
+        } else if (format[offset] == L'z') { length = 3; ++offset; }
+        else if (format[offset] == L'L') { length = 4; ++offset; }
+        else if (format[offset] == L'h') {
+            length = 5;
+            ++offset;
+            if (format[offset] == L'h') { length = 6; ++offset; }
+        } else if (format[offset] == L'j') { length = 7; ++offset; }
+        else if (format[offset] == L't') { length = 8; ++offset; }
+        else if (format[offset] == L'w') failed = 1;
+        conversion = (uint32_t)format[offset];
+        if (failed || conversion == 0u) {
+            if (positional_seen) return -1;
+            break;
+        }
+        ++offset;
+        if (width_index != 0u && rin_wpos_note(plan, width_index, RIN_WPOS_INT) != 0)
+            return -1;
+        if (precision_index != 0u &&
+            rin_wpos_note(plan, precision_index, RIN_WPOS_INT) != 0)
+            return -1;
+        {
+            int type = rin_wpos_type_for(conversion, length);
+            if (type == RIN_WPOS_NONE) {
+                if (positional_seen) return -1;
+                break;
+            }
+            if (index != 0u && rin_wpos_note(plan, index, type) != 0) return -1;
+        }
+    }
+    if (positional_seen && sequential_seen) return -1;
+    if (!positional_seen) return 0;
+    for (unsigned int i = 0u; i < plan->count; ++i)
+        if (plan->types[i] == 0u) return -1;
+    plan->positional = 1;
+    return 0;
+}
+
+static void rin_wpos_fetch(rin_wpos_plan* plan, va_list arguments) {
+    for (unsigned int i = 0u; i < plan->count; ++i) {
+        rin_wpos_slot* slot = &plan->slots[i];
+        switch ((rin_wpos_type)plan->types[i]) {
+            case RIN_WPOS_INT: slot->s = va_arg(arguments, int); break;
+            case RIN_WPOS_LONG: slot->s = va_arg(arguments, long); break;
+            case RIN_WPOS_LLONG: slot->s = va_arg(arguments, long long); break;
+            case RIN_WPOS_INTMAX: slot->s = va_arg(arguments, intmax_t); break;
+            case RIN_WPOS_PTRDIFF: slot->s = va_arg(arguments, ptrdiff_t); break;
+            case RIN_WPOS_UINT: slot->u = va_arg(arguments, unsigned int); break;
+            case RIN_WPOS_ULONG: slot->u = va_arg(arguments, unsigned long); break;
+            case RIN_WPOS_ULLONG: slot->u = va_arg(arguments, unsigned long long); break;
+            case RIN_WPOS_UINTMAX: slot->u = va_arg(arguments, uintmax_t); break;
+            case RIN_WPOS_SIZE: slot->u = va_arg(arguments, size_t); break;
+            case RIN_WPOS_DOUBLE: slot->d = va_arg(arguments, double); break;
+            case RIN_WPOS_LDOUBLE: slot->ld = va_arg(arguments, long double); break;
+            case RIN_WPOS_POINTER: slot->p = va_arg(arguments, void*); break;
+            case RIN_WPOS_NONE:
+            default: break;
+        }
+    }
+}
+
+/* Readers used by rin_wprintf_format.  FALLBACK is the va_arg type the
+ * sequential parser uses at that site; T is the type the slot was fetched with. */
+#define RIN_WARG_S(FALLBACK, T, index) \
+    (wide_positional ? (T)wide_plan.slots[(index) - 1u].s : (T)va_arg(arguments, FALLBACK))
+#define RIN_WARG_U(FALLBACK, T, index) \
+    (wide_positional ? (T)wide_plan.slots[(index) - 1u].u : (T)va_arg(arguments, FALLBACK))
+#define RIN_WARG_D(T, index) \
+    (wide_positional ? (T)wide_plan.slots[(index) - 1u].d : (T)va_arg(arguments, T))
+#define RIN_WARG_LD(T, index) \
+    (wide_positional ? (T)wide_plan.slots[(index) - 1u].ld : (T)va_arg(arguments, T))
+#define RIN_WARG_P(T, index) \
+    (wide_positional ? (T)wide_plan.slots[(index) - 1u].p : (T)va_arg(arguments, T))
+
 static int rin_wprintf_format(RinWprintfEmit emit, void* context,
                                const wchar_t* format, va_list arguments) {
     size_t offset = 0u;
@@ -1053,6 +1278,14 @@ static int rin_wprintf_format(RinWprintfEmit emit, void* context,
     tracked.written = 0u;
     emit = rin_wprintf_tracked_emit;
     context = &tracked;
+    rin_wpos_plan wide_plan;
+    int wide_positional = 0;
+    if (rin_wpos_plan_format(format, &wide_plan) != 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    wide_positional = wide_plan.positional;
+    if (wide_positional) rin_wpos_fetch(&wide_plan, arguments);
     while (offset < RIN_WPRINTF_FORMAT_LIMIT) {
         uint32_t conversion;
         int length = 0;
@@ -1090,6 +1323,23 @@ static int rin_wprintf_format(RinWprintfEmit emit, void* context,
             errno = EILSEQ;
             return -1;
         }
+        unsigned int value_index = 0u;
+        unsigned int width_index = 0u;
+        unsigned int precision_index = 0u;
+        if (wide_positional && conversion != (uint32_t)'%') {
+            size_t cursor = offset - 1u;
+            value_index = rin_wpos_index_at(format, &cursor);
+            if (value_index == 0u) {
+                errno = EINVAL;
+                return -1;
+            }
+            offset = cursor;
+            conversion = (uint32_t)format[offset++];
+            if (!rin_wchar_scalar_valid(conversion)) {
+                errno = EILSEQ;
+                return -1;
+            }
+        }
         while (conversion == (uint32_t)'-' || conversion == (uint32_t)'+' ||
                conversion == (uint32_t)' ' || conversion == (uint32_t)'0' ||
                conversion == (uint32_t)'#') {
@@ -1110,7 +1360,14 @@ static int rin_wprintf_format(RinWprintfEmit emit, void* context,
         }
         if (conversion == (uint32_t)'*') {
             width_set = 1;
-            int dynamic_width = va_arg(arguments, int);
+            if (wide_positional) {
+                width_index = rin_wpos_index_at(format, &offset);
+                if (width_index == 0u) {
+                    errno = EINVAL;
+                    return -1;
+                }
+            }
+            int dynamic_width = RIN_WARG_S(int, int, width_index);
             if (dynamic_width < 0) {
                 /* Avoid negating INT_MIN in the signed domain. */
                 left = 1;
@@ -1162,7 +1419,14 @@ static int rin_wprintf_format(RinWprintfEmit emit, void* context,
                 return -1;
             }
             if (conversion == (uint32_t)'*') {
-                int dynamic_precision = va_arg(arguments, int);
+                if (wide_positional) {
+                    precision_index = rin_wpos_index_at(format, &offset);
+                    if (precision_index == 0u) {
+                        errno = EINVAL;
+                        return -1;
+                    }
+                }
+                int dynamic_precision = RIN_WARG_S(int, int, precision_index);
                 /* A negative dynamic precision is the standard's omitted
                  * precision, so it must not disable the conversion. */
                 if (dynamic_precision < 0) {
@@ -1330,14 +1594,14 @@ static int rin_wprintf_format(RinWprintfEmit emit, void* context,
                     if (rin_wprintf_text_candidate(
                             emit, context, 2,
                             (const void*)(uintptr_t)(unsigned int)
-                                va_arg(arguments, int),
+                                RIN_WARG_S(int, int, value_index),
                             width == 0u ? 1u : width, left, 0u, 0) != 0)
                         return -1;
                 } else if (length == 1) {
                     if (rin_wprintf_text_candidate(
                             emit, context, 3,
                             (const void*)(uintptr_t)(unsigned int)
-                                va_arg(arguments, int),
+                                RIN_WARG_S(int, int, value_index),
                             width == 0u ? 1u : width, left, 0u, 0) != 0)
                         return -1;
                 } else {
@@ -1348,12 +1612,12 @@ static int rin_wprintf_format(RinWprintfEmit emit, void* context,
                 if (zero || plus || space || alternate) break;
                 if (length == 0) {
                     if (rin_wprintf_text_candidate(
-                            emit, context, 0, va_arg(arguments, const char*),
+                            emit, context, 0, RIN_WARG_P(const char*, value_index),
                             width, left, precision, precision_set) != 0)
                         return -1;
                 } else if (length == 1) {
                     if (rin_wprintf_text_candidate(
-                            emit, context, 1, va_arg(arguments, const wchar_t*),
+                            emit, context, 1, RIN_WARG_P(const wchar_t*, value_index),
                             width, left, precision, precision_set) != 0)
                         return -1;
                 } else {
@@ -1367,7 +1631,7 @@ static int rin_wprintf_format(RinWprintfEmit emit, void* context,
                 if (rin_wprintf_text_candidate(
                         emit, context, 3,
                         (const void*)(uintptr_t)(unsigned int)
-                            va_arg(arguments, int),
+                            RIN_WARG_S(int, int, value_index),
                         width == 0u ? 1u : width, left, 0u, 0) != 0)
                     return -1;
                 continue;
@@ -1376,7 +1640,7 @@ static int rin_wprintf_format(RinWprintfEmit emit, void* context,
                  * modifier is ignored. */
                 if (zero || plus || space || alternate) break;
                 if (rin_wprintf_text_candidate(
-                        emit, context, 1, va_arg(arguments, const wchar_t*),
+                        emit, context, 1, RIN_WARG_P(const wchar_t*, value_index),
                         width, left, precision, precision_set) != 0)
                     return -1;
                 continue;
@@ -1411,19 +1675,19 @@ static int rin_wprintf_format(RinWprintfEmit emit, void* context,
                             : (long long)(int64_t)RIN_STDIO_VA_ARG_PROMOTED(
                                 arguments, int64_t);
                 } else if (length == 0)
-                    signed_value = (long long)va_arg(arguments, int);
+                    signed_value = (long long)RIN_WARG_S(int, int, value_index);
                 else if (length == 5)
-                    signed_value = (short)va_arg(arguments, int);
+                    signed_value = (short)RIN_WARG_S(int, int, value_index);
                 else if (length == 6)
-                    signed_value = (signed char)va_arg(arguments, int);
+                    signed_value = (signed char)RIN_WARG_S(int, int, value_index);
                 else if (length == 1)
-                    signed_value = (long long)va_arg(arguments, long);
+                    signed_value = (long long)RIN_WARG_S(long, long, value_index);
                 else if (length == 3 || length == 8)
-                    signed_value = (long long)va_arg(arguments, ptrdiff_t);
+                    signed_value = (long long)RIN_WARG_S(ptrdiff_t, ptrdiff_t, value_index);
                 else if (length == 7)
-                    signed_value = (long long)va_arg(arguments, intmax_t);
+                    signed_value = (long long)RIN_WARG_S(intmax_t, intmax_t, value_index);
                 else
-                    signed_value = va_arg(arguments, long long);
+                    signed_value = RIN_WARG_S(long long, long long, value_index);
                 if (rin_wprintf_integer_formatted(
                         emit, context, signed_value, 0u, 1, 10u, 0, width,
                         left, zero, plus, space, 0, precision, precision_set) != 0)
@@ -1468,19 +1732,19 @@ static int rin_wprintf_format(RinWprintfEmit emit, void* context,
                             : (unsigned long long)(uint64_t)
                                 RIN_STDIO_VA_ARG_PROMOTED(arguments, uint64_t);
                 } else if (length == 0)
-                    unsigned_value = (unsigned long long)va_arg(arguments, unsigned int);
+                    unsigned_value = (unsigned long long)RIN_WARG_U(unsigned int, unsigned int, value_index);
                 else if (length == 5)
-                    unsigned_value = (unsigned short)va_arg(arguments, int);
+                    unsigned_value = (unsigned short)RIN_WARG_S(int, int, value_index);
                 else if (length == 6)
-                    unsigned_value = (unsigned char)va_arg(arguments, int);
+                    unsigned_value = (unsigned char)RIN_WARG_S(int, int, value_index);
                 else if (length == 1)
-                    unsigned_value = (unsigned long long)va_arg(arguments, unsigned long);
+                    unsigned_value = (unsigned long long)RIN_WARG_U(unsigned long, unsigned long, value_index);
                 else if (length == 3 || length == 8)
-                    unsigned_value = (unsigned long long)va_arg(arguments, size_t);
+                    unsigned_value = (unsigned long long)RIN_WARG_U(size_t, size_t, value_index);
                 else if (length == 7)
-                    unsigned_value = (unsigned long long)va_arg(arguments, uintmax_t);
+                    unsigned_value = (unsigned long long)RIN_WARG_U(uintmax_t, uintmax_t, value_index);
                 else
-                    unsigned_value = va_arg(arguments, unsigned long long);
+                    unsigned_value = RIN_WARG_U(unsigned long long, unsigned long long, value_index);
                 if (rin_wprintf_integer_formatted(
                         emit, context, 0, unsigned_value, 0, base, uppercase,
                         width, left, zero, 0, 0, alternate, precision,
@@ -1502,7 +1766,7 @@ static int rin_wprintf_format(RinWprintfEmit emit, void* context,
                         errno = ERANGE; \
                         return -1; \
                     } \
-                    output = va_arg(arguments, type*); \
+                    output = RIN_WARG_P(type*, value_index); \
                     if (!output) { errno = EFAULT; return -1; } \
                     *output = (type)tracked.written; \
                 } while (0)
@@ -1552,13 +1816,13 @@ static int rin_wprintf_format(RinWprintfEmit emit, void* context,
             case 'a': case 'A':
                 if (length == 4) {
                     if (rin_wprintf_hex_long_double_formatted(
-                            emit, context, va_arg(arguments, long double),
+                            emit, context, RIN_WARG_LD(long double, value_index),
                             conversion == (uint32_t)'A', width, left, zero,
                             plus, space, alternate, precision,
                             precision_set) != 0)
                         return -1;
                 } else if (rin_wprintf_hex_float_formatted(
-                               emit, context, va_arg(arguments, double),
+                               emit, context, RIN_WARG_D(double, value_index),
                                conversion == (uint32_t)'A', width, left, zero,
                                plus, space, alternate, precision,
                                precision_set) != 0)
@@ -1569,9 +1833,9 @@ static int rin_wprintf_format(RinWprintfEmit emit, void* context,
                 if (length == 2 || length == 3)
                     break;
                 if (length == 4)
-                    floating_value = va_arg(arguments, long double);
+                    floating_value = RIN_WARG_LD(long double, value_index);
                 else
-                    floating_value = (long double)va_arg(arguments, double);
+                    floating_value = (long double)RIN_WARG_D(double, value_index);
                 if (rin_wprintf_float_formatted(
                         emit, context, floating_value, conversion,
                         length == 4, width, left, zero, plus, space, alternate,
@@ -1583,7 +1847,7 @@ static int rin_wprintf_format(RinWprintfEmit emit, void* context,
                 if (length != 0 || precision_set || plus || space || alternate)
                     break;
                 if (rin_wprintf_pointer_formatted(
-                        emit, context, va_arg(arguments, void*), width, left,
+                        emit, context, RIN_WARG_P(void*, value_index), width, left,
                         zero) != 0)
                     return -1;
                 continue;
