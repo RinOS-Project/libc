@@ -4454,6 +4454,232 @@ static inline int _rin_stdio_format_integer(
     return 0;
 }
 
+/* POSIX positional arguments (%n$, %*m$, %.*m$).  A positional format is planned
+ * before any output: every referenced argument is fetched once, in index order,
+ * with the C type its conversion implies.  Sequential formats never enter this
+ * path, so their behaviour is unchanged.  Mixing positional and sequential
+ * conversions, an index gap, two conversions that disagree on an index's type,
+ * and width modifiers (%w...) inside a positional format fail with EINVAL. */
+#define RIN_STDIO_POSITIONAL_MAX 64u
+
+typedef enum rin_stdio_pos_type {
+    RIN_STDIO_POS_NONE = 0,
+    RIN_STDIO_POS_INT,
+    RIN_STDIO_POS_LONG,
+    RIN_STDIO_POS_LLONG,
+    RIN_STDIO_POS_INTMAX,
+    RIN_STDIO_POS_PTRDIFF,
+    RIN_STDIO_POS_UINT,
+    RIN_STDIO_POS_ULONG,
+    RIN_STDIO_POS_ULLONG,
+    RIN_STDIO_POS_UINTMAX,
+    RIN_STDIO_POS_SIZE,
+    RIN_STDIO_POS_DOUBLE,
+    RIN_STDIO_POS_LDOUBLE,
+    RIN_STDIO_POS_POINTER
+} rin_stdio_pos_type;
+
+typedef union rin_stdio_pos_slot {
+    intmax_t s;
+    uintmax_t u;
+    double d;
+    long double ld;
+    void* p;
+} rin_stdio_pos_slot;
+
+typedef struct rin_stdio_pos_plan {
+    int positional;
+    unsigned int count;
+    unsigned char types[RIN_STDIO_POSITIONAL_MAX];
+    rin_stdio_pos_slot slots[RIN_STDIO_POSITIONAL_MAX];
+} rin_stdio_pos_plan;
+
+/* Parses "digits$" at *cursor.  Returns the 1-based index and advances past the
+ * '$', or returns 0 and leaves *cursor untouched. */
+static unsigned int rin_stdio_pos_index(const char** cursor) {
+    const char* p = *cursor;
+    unsigned long value = 0u;
+    if (*p < '1' || *p > '9') return 0u;
+    while (*p >= '0' && *p <= '9') {
+        value = value * 10u + (unsigned long)(*p - '0');
+        if (value > RIN_STDIO_POSITIONAL_MAX) return RIN_STDIO_POSITIONAL_MAX + 1u;
+        ++p;
+    }
+    if (*p != '$') return 0u;
+    *cursor = p + 1;
+    return (unsigned int)value;
+}
+
+static int rin_stdio_pos_type_for(char conversion, int length_kind) {
+    /* length_kind: 0 none, 1 hh, 2 h, 3 l, 4 ll, 5 L, 6 z, 7 t, 8 j. */
+    switch (conversion) {
+        case 'd': case 'i':
+            if (length_kind == 3) return RIN_STDIO_POS_LONG;
+            if (length_kind == 4) return RIN_STDIO_POS_LLONG;
+            if (length_kind == 8) return RIN_STDIO_POS_INTMAX;
+            if (length_kind == 6 || length_kind == 7) return RIN_STDIO_POS_PTRDIFF;
+            return RIN_STDIO_POS_INT;
+        case 'u': case 'o': case 'x': case 'X': case 'b': case 'B':
+            /* %hh and %h narrow an int fetch in the sequential parser. */
+            if (length_kind == 1 || length_kind == 2) return RIN_STDIO_POS_INT;
+            if (length_kind == 3) return RIN_STDIO_POS_ULONG;
+            if (length_kind == 4) return RIN_STDIO_POS_ULLONG;
+            if (length_kind == 8) return RIN_STDIO_POS_UINTMAX;
+            if (length_kind == 6 || length_kind == 7) return RIN_STDIO_POS_SIZE;
+            return RIN_STDIO_POS_UINT;
+        case 'c':
+            return length_kind == 3 ? RIN_STDIO_POS_UINT : RIN_STDIO_POS_INT;
+        case 's': case 'p': case 'n':
+            return RIN_STDIO_POS_POINTER;
+        case 'f': case 'F': case 'e': case 'E': case 'g': case 'G': case 'a': case 'A':
+            return length_kind == 5 ? RIN_STDIO_POS_LDOUBLE : RIN_STDIO_POS_DOUBLE;
+        default:
+            return RIN_STDIO_POS_NONE;
+    }
+}
+
+/* Records that argument `index` (1-based) has `type`.  A second use with a
+ * different type is an error. */
+static int rin_stdio_pos_note(rin_stdio_pos_plan* plan, unsigned int index,
+                              int type) {
+    if (index == 0u || index > RIN_STDIO_POSITIONAL_MAX || type == RIN_STDIO_POS_NONE)
+        return -1;
+    if (plan->types[index - 1u] != 0u && plan->types[index - 1u] != (unsigned char)type)
+        return -1;
+    plan->types[index - 1u] = (unsigned char)type;
+    if (index > plan->count) plan->count = index;
+    return 0;
+}
+
+/* Walks the format and decides whether it is positional.  Returns 0 when it is
+ * sequential or positional-and-valid, and -1 (EINVAL) for an invalid positional
+ * format.  A format that fails to parse before any positional conversion is
+ * left to the sequential parser, which reports its own errors. */
+static int rin_stdio_pos_plan_format(const char* fmt, rin_stdio_pos_plan* plan) {
+    const char* p = fmt;
+    int positional_seen = 0;
+    int sequential_seen = 0;
+    plan->positional = 0;
+    plan->count = 0u;
+    for (unsigned int i = 0u; i < RIN_STDIO_POSITIONAL_MAX; ++i) plan->types[i] = 0u;
+    while (*p) {
+        unsigned int index;
+        unsigned int width_index = 0u;
+        unsigned int precision_index = 0u;
+        int length_kind = 0;
+        char conversion;
+        int failed = 0;
+        if (*p != '%') {
+            ++p;
+            continue;
+        }
+        ++p;
+        if (*p == '%') {
+            ++p;
+            continue;
+        }
+        index = rin_stdio_pos_index(&p);
+        if (index > RIN_STDIO_POSITIONAL_MAX) return -1;
+        if (index != 0u) positional_seen = 1;
+        else sequential_seen = 1;
+        while (*p == '-' || *p == '0' || *p == '+' || *p == ' ' || *p == '#') ++p;
+        if (*p == '*') {
+            ++p;
+            width_index = rin_stdio_pos_index(&p);
+            if (width_index > RIN_STDIO_POSITIONAL_MAX) return -1;
+            if (width_index != 0u) positional_seen = 1;
+            else sequential_seen = 1;
+        } else {
+            while (*p >= '0' && *p <= '9') ++p;
+        }
+        if (*p == '.') {
+            ++p;
+            if (*p == '*') {
+                ++p;
+                precision_index = rin_stdio_pos_index(&p);
+                if (precision_index > RIN_STDIO_POSITIONAL_MAX) return -1;
+                if (precision_index != 0u) positional_seen = 1;
+                else sequential_seen = 1;
+            } else {
+                while (*p >= '0' && *p <= '9') ++p;
+            }
+        }
+        if (*p == 'L') { length_kind = 5; ++p; }
+        else if (*p == 'l') { ++p; if (*p == 'l') { ++p; length_kind = 4; } else length_kind = 3; }
+        else if (*p == 'h') { ++p; if (*p == 'h') { ++p; length_kind = 1; } else length_kind = 2; }
+        else if (*p == 'z') { length_kind = 6; ++p; }
+        else if (*p == 't') { length_kind = 7; ++p; }
+        else if (*p == 'j') { length_kind = 8; ++p; }
+        else if (*p == 'w') failed = 1;
+        conversion = *p;
+        if (failed || conversion == '\0') {
+            if (positional_seen) return -1;
+            break;
+        }
+        ++p;
+        if (width_index != 0u &&
+            rin_stdio_pos_note(plan, width_index, RIN_STDIO_POS_INT) != 0)
+            return -1;
+        if (precision_index != 0u &&
+            rin_stdio_pos_note(plan, precision_index, RIN_STDIO_POS_INT) != 0)
+            return -1;
+        if (conversion != '%') {
+            int type = rin_stdio_pos_type_for(conversion, length_kind);
+            if (type == RIN_STDIO_POS_NONE) {
+                if (positional_seen) return -1;
+                break;
+            }
+            if (index != 0u && rin_stdio_pos_note(plan, index, type) != 0)
+                return -1;
+        }
+    }
+    if (positional_seen && sequential_seen) return -1;
+    if (!positional_seen) return 0;
+    for (unsigned int i = 0u; i < plan->count; ++i)
+        if (plan->types[i] == 0u) return -1;
+    plan->positional = 1;
+    return 0;
+}
+
+/* Fetches every planned argument once, in index order, with its exact C type. */
+static void rin_stdio_pos_fetch(rin_stdio_pos_plan* plan, va_list ap) {
+    for (unsigned int i = 0u; i < plan->count; ++i) {
+        rin_stdio_pos_slot* slot = &plan->slots[i];
+        switch ((rin_stdio_pos_type)plan->types[i]) {
+            case RIN_STDIO_POS_INT: slot->s = va_arg(ap, int); break;
+            case RIN_STDIO_POS_LONG: slot->s = va_arg(ap, long); break;
+            case RIN_STDIO_POS_LLONG: slot->s = va_arg(ap, long long); break;
+            case RIN_STDIO_POS_INTMAX: slot->s = va_arg(ap, intmax_t); break;
+            case RIN_STDIO_POS_PTRDIFF: slot->s = va_arg(ap, ptrdiff_t); break;
+            case RIN_STDIO_POS_UINT: slot->u = va_arg(ap, unsigned int); break;
+            case RIN_STDIO_POS_ULONG: slot->u = va_arg(ap, unsigned long); break;
+            case RIN_STDIO_POS_ULLONG: slot->u = va_arg(ap, unsigned long long); break;
+            case RIN_STDIO_POS_UINTMAX: slot->u = va_arg(ap, uintmax_t); break;
+            case RIN_STDIO_POS_SIZE: slot->u = va_arg(ap, size_t); break;
+            case RIN_STDIO_POS_DOUBLE: slot->d = va_arg(ap, double); break;
+            case RIN_STDIO_POS_LDOUBLE: slot->ld = va_arg(ap, long double); break;
+            case RIN_STDIO_POS_POINTER: slot->p = va_arg(ap, void*); break;
+            case RIN_STDIO_POS_NONE:
+            default: break;
+        }
+    }
+}
+
+/* Positional-or-sequential argument readers used by the conversion loop.  The
+ * FALLBACK type is exactly the va_arg type the sequential parser uses at that
+ * site; T is the type the positional slot was fetched with.  In a sequential
+ * format the index is unused and va_arg supplies the value. */
+#define RIN_FMT_S(FALLBACK, T, index) \
+    (positional ? (T)plan.slots[(index) - 1u].s : (T)va_arg(ap, FALLBACK))
+#define RIN_FMT_U(FALLBACK, T, index) \
+    (positional ? (T)plan.slots[(index) - 1u].u : (T)va_arg(ap, FALLBACK))
+#define RIN_FMT_D(T, index) \
+    (positional ? (T)plan.slots[(index) - 1u].d : (T)va_arg(ap, T))
+#define RIN_FMT_LD(T, index) \
+    (positional ? (T)plan.slots[(index) - 1u].ld : (T)va_arg(ap, T))
+#define RIN_FMT_P(T, index) \
+    (positional ? (T)plan.slots[(index) - 1u].p : (T)va_arg(ap, T))
+
 _STDIO_PRINTF_FN int vsnprintf(char* buf, size_t size, const char* fmt, va_list ap) {
     _RinStdioFormatSink sink = {buf, size, 0u};
     char* format_allocation = (char*)0;
@@ -4461,6 +4687,17 @@ _STDIO_PRINTF_FN int vsnprintf(char* buf, size_t size, const char* fmt, va_list 
         errno = EINVAL;
         return -1;
     }
+
+    /* Plan a positional format before any output; sequential formats keep the
+     * original single-pass behaviour. */
+    rin_stdio_pos_plan plan;
+    int positional = 0;
+    if (rin_stdio_pos_plan_format(fmt, &plan) != 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    positional = plan.positional;
+    if (positional) rin_stdio_pos_fetch(&plan, ap);
 
 #define _RIN_STDIO_FORMAT_PUT(value) \
     do { if (_rin_stdio_format_emit(&sink, (char)(value)) != 0) goto format_error; } while (0)
@@ -4482,6 +4719,19 @@ _STDIO_PRINTF_FN int vsnprintf(char* buf, size_t size, const char* fmt, va_list 
             goto format_error;
         }
 
+        /* Positional indices: %n$ selects the value; *m$ and .*m$ select width and
+         * precision.  Sequential formats leave every index at 0. */
+        unsigned int value_index = 0u;
+        unsigned int width_index = 0u;
+        unsigned int precision_index = 0u;
+        if (positional && *fmt != '%') {
+            value_index = rin_stdio_pos_index(&fmt);
+            if (value_index == 0u) {
+                errno = EINVAL;
+                goto format_error;
+            }
+        }
+
         /* フラグとパディング */
         int pad = 0, zero = 0, left_align = 0;
         int plus = 0, space = 0, alternate = 0;
@@ -4500,11 +4750,19 @@ _STDIO_PRINTF_FN int vsnprintf(char* buf, size_t size, const char* fmt, va_list 
 
         /* 幅 (dynamic: %*d も扱う) */
         if (*fmt == '*') {
+            const char* star_after = fmt + 1;
             width_set = 1;
-            pad = va_arg(ap, int);
+            if (positional) {
+                width_index = rin_stdio_pos_index(&star_after);
+                if (width_index == 0u) {
+                    errno = EINVAL;
+                    goto format_error;
+                }
+            }
+            pad = RIN_FMT_S(int, int, width_index);
             if (pad == INT_MIN) { errno = EOVERFLOW; goto format_error; }
             if (pad < 0) { left_align = 1; pad = -pad; }
-            fmt++;
+            fmt = star_after;
         } else {
             width_set = *fmt >= '0' && *fmt <= '9';
             while (*fmt >= '0' && *fmt <= '9') {
@@ -4521,8 +4779,16 @@ _STDIO_PRINTF_FN int vsnprintf(char* buf, size_t size, const char* fmt, va_list 
         if (*fmt == '.') {
             fmt++;
             if (*fmt == '*') {
-                precision = va_arg(ap, int);
-                fmt++;
+                const char* prec_after = fmt + 1;
+                if (positional) {
+                    precision_index = rin_stdio_pos_index(&prec_after);
+                    if (precision_index == 0u) {
+                        errno = EINVAL;
+                        goto format_error;
+                    }
+                }
+                precision = RIN_FMT_S(int, int, precision_index);
+                fmt = prec_after;
             } else {
                 precision = 0;
                 while (*fmt >= '0' && *fmt <= '9') {
@@ -4624,19 +4890,19 @@ _STDIO_PRINTF_FN int vsnprintf(char* buf, size_t size, const char* fmt, va_list 
                             ? (int_fast64_t)RIN_STDIO_VA_ARG_PROMOTED(ap, int_fast64_t)
                             : (int64_t)RIN_STDIO_VA_ARG_PROMOTED(ap, int64_t);
                     else if (is_char)
-                        value = (signed char)va_arg(ap, int);
+                        value = (signed char)RIN_FMT_S(int, int, value_index);
                     else if (is_short)
-                        value = (short)va_arg(ap, int);
+                        value = (short)RIN_FMT_S(int, int, value_index);
                     else if (is_longlong)
-                        value = va_arg(ap, long long);
+                        value = RIN_FMT_S(long long, long long, value_index);
                     else if (is_long)
-                        value = va_arg(ap, long);
+                        value = RIN_FMT_S(long, long, value_index);
                     else if (is_size || is_ptrdiff)
-                        value = va_arg(ap, ptrdiff_t);
+                        value = RIN_FMT_S(ptrdiff_t, ptrdiff_t, value_index);
                     else if (is_intmax)
-                        value = va_arg(ap, intmax_t);
+                        value = RIN_FMT_S(intmax_t, intmax_t, value_index);
                     else
-                        value = va_arg(ap, int);
+                        value = RIN_FMT_S(int, int, value_index);
                     negative = value < 0;
                     magnitude = negative
                         ? (uintmax_t)(-(value + 1)) + 1u
@@ -4659,19 +4925,19 @@ _STDIO_PRINTF_FN int vsnprintf(char* buf, size_t size, const char* fmt, va_list 
                             ? (uint_fast64_t)RIN_STDIO_VA_ARG_PROMOTED(ap, uint_fast64_t)
                             : (uint64_t)RIN_STDIO_VA_ARG_PROMOTED(ap, uint64_t);
                     else if (is_char)
-                        magnitude = (unsigned char)va_arg(ap, int);
+                        magnitude = (unsigned char)RIN_FMT_S(int, int, value_index);
                     else if (is_short)
-                        magnitude = (unsigned short)va_arg(ap, int);
+                        magnitude = (unsigned short)RIN_FMT_S(int, int, value_index);
                     else if (is_longlong)
-                        magnitude = va_arg(ap, unsigned long long);
+                        magnitude = RIN_FMT_U(unsigned long long, unsigned long long, value_index);
                     else if (is_long)
-                        magnitude = va_arg(ap, unsigned long);
+                        magnitude = RIN_FMT_U(unsigned long, unsigned long, value_index);
                     else if (is_size || is_ptrdiff)
-                        magnitude = va_arg(ap, size_t);
+                        magnitude = RIN_FMT_U(size_t, size_t, value_index);
                     else if (is_intmax)
-                        magnitude = va_arg(ap, uintmax_t);
+                        magnitude = RIN_FMT_U(uintmax_t, uintmax_t, value_index);
                     else
-                        magnitude = va_arg(ap, unsigned int);
+                        magnitude = RIN_FMT_U(unsigned int, unsigned int, value_index);
                 }
                 if (_rin_stdio_format_integer(
                         &sink, magnitude, is_signed, negative, base,
@@ -4692,7 +4958,7 @@ _STDIO_PRINTF_FN int vsnprintf(char* buf, size_t size, const char* fmt, va_list 
                         errno = ERANGE; \
                         goto format_error; \
                     } \
-                    output = va_arg(ap, type*); \
+                    output = RIN_FMT_P(type*, value_index); \
                     if (!output) { errno = EFAULT; goto format_error; } \
                     *output = (type)sink.length; \
                 } while (0)
@@ -4744,7 +5010,7 @@ _STDIO_PRINTF_FN int vsnprintf(char* buf, size_t size, const char* fmt, va_list 
             case 'p': {
                 /* BATCH41: %p honors the field width (spaces; the
                  * zero-padded implementation-defined spelling stays). */
-                uintptr_t n = (uintptr_t)va_arg(ap, void*);
+                uintptr_t n = (uintptr_t)RIN_FMT_P(void*, value_index);
                 char tmp[2u * sizeof(uintptr_t)]; int i = 0;
                 size_t plen = 2u + 2u * sizeof(uintptr_t);
                 do { tmp[i++] = "0123456789abcdef"[n & 0xF]; n >>= 4; } while (n);
@@ -4773,15 +5039,15 @@ _STDIO_PRINTF_FN int vsnprintf(char* buf, size_t size, const char* fmt, va_list 
 #if !defined(__RINOS__) || defined(RINOS_ABI_HAS_LONG_DOUBLE)
                 typedef long double rin_stdio_format_fp_t;
                 rin_stdio_format_fp_t val = is_longdouble
-                    ? va_arg(ap, long double)
-                    : (rin_stdio_format_fp_t)va_arg(ap, double);
+                    ? RIN_FMT_LD(long double, value_index)
+                    : (rin_stdio_format_fp_t)RIN_FMT_D(double, value_index);
 #else
                 typedef double rin_stdio_format_fp_t;
                 if (is_longdouble) {
                     errno = EINVAL;
                     goto format_error;
                 }
-                rin_stdio_format_fp_t val = va_arg(ap, double);
+                rin_stdio_format_fp_t val = RIN_FMT_D(double, value_index);
 #endif
                 int prec = (precision >= 0) ? precision : 6;
                 const int hexadecimal_conversion =
@@ -5297,12 +5563,12 @@ _STDIO_PRINTF_FN int vsnprintf(char* buf, size_t size, const char* fmt, va_list 
                         errno = EINVAL;
                         goto format_error;
                     }
-                    wide = va_arg(ap, const wchar_t*);
+                    wide = RIN_FMT_P(const wchar_t*, value_index);
                     if (_rin_stdio_format_wide_string(
                             &sink, wide, pad, precision, left_align) != 0)
                         goto format_error;
                 } else {
-                    const char* s = va_arg(ap, const char*);
+                    const char* s = RIN_FMT_P(const char*, value_index);
                     size_t len = 0u;
                     if (is_longlong || is_longdouble || is_short || is_char ||
                         is_intmax || is_ptrdiff || is_size ||
@@ -5344,7 +5610,7 @@ _STDIO_PRINTF_FN int vsnprintf(char* buf, size_t size, const char* fmt, va_list 
                         goto format_error;
                     }
                     encoded_length = wcrtomb(
-                        encoded, (wchar_t)va_arg(ap, wint_t),
+                        encoded, (wchar_t)RIN_FMT_U(wint_t, wint_t, value_index),
                         &conversion_state);
                     if (encoded_length == (size_t)-1)
                         goto format_error;
@@ -5368,7 +5634,7 @@ _STDIO_PRINTF_FN int vsnprintf(char* buf, size_t size, const char* fmt, va_list 
                         goto format_error;
                     }
                     /* %c honors field width; zero padding is ignored. */
-                    ch = va_arg(ap, int);
+                    ch = RIN_FMT_S(int, int, value_index);
                     if (!left_align) {
                         _RIN_STDIO_FORMAT_REPEAT(' ',
                             (size_t)pad > 1u ? (size_t)pad - 1u : 0u);
@@ -5392,7 +5658,7 @@ _STDIO_PRINTF_FN int vsnprintf(char* buf, size_t size, const char* fmt, va_list 
                     goto format_error;
                 }
                 encoded_length = wcrtomb(
-                    encoded, (wchar_t)va_arg(ap, wint_t), &conversion_state);
+                    encoded, (wchar_t)RIN_FMT_U(wint_t, wint_t, value_index), &conversion_state);
                 if (encoded_length == (size_t)-1)
                     goto format_error;
                 if (!left_align) {
