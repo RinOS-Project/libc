@@ -16,6 +16,12 @@
 #include "stdarg.h"
 #include "wctype.h"
 #include "errno.h"
+/* Allocation for the converted subject text; the libc runtime provides these. */
+#ifndef _RIN_WCHAR_ALLOC_DECLS
+#define _RIN_WCHAR_ALLOC_DECLS
+void* malloc(size_t size);
+void free(void* ptr);
+#endif
 #if defined(RIN_USERSPACE)
 #include "locale.h"
 #endif
@@ -442,33 +448,53 @@ static inline size_t wcstombs(char* dest, const wchar_t* src, size_t n) {
 #endif
 
 typedef struct rin_wc_float_input {
-    char text[RIN_WC_FLOAT_MAX + 1u];
+    char* text;
     const wchar_t* start;
     size_t length;
     int too_long;
+    int alloc_failed;
+    int owned;
 } rin_wc_float_input;
+
+/* The ASCII run is measured first and copied into storage of exactly that
+ * length, so any subject length is converted with memory proportional to the
+ * caller's string.  The float grammar decides the consumed prefix. */
+static inline void rin_wc_float_release(rin_wc_float_input* input) {
+    if (input->owned) {
+        free(input->text);
+        input->owned = 0;
+    }
+}
 
 static inline rin_wc_float_input rin_wc_float_prepare(const wchar_t* nptr) {
     rin_wc_float_input input;
     const wchar_t* cursor = nptr;
+    size_t run = 0u;
     input.start = nptr;
     input.length = 0u;
     input.too_long = 0;
-    input.text[0] = '\0';
+    input.alloc_failed = 0;
+    input.owned = 0;
+    input.text = (char*)"";
     if (!nptr) return input;
     /* The binary parser owns ASCII C-locale whitespace.  Skip any additional
      * wide whitespace here, while retaining the original pointer for the
      * no-conversion endptr contract. */
     while (iswspace((wint_t)*cursor)) ++cursor;
     input.start = cursor;
-    while (*cursor && (unsigned int)*cursor <= 0x7fu) {
-        if (input.length == RIN_WC_FLOAT_MAX) {
-            input.too_long = 1;
-            break;
-        }
-        input.text[input.length++] = (char)*cursor++;
+    while (cursor[run] && (unsigned int)cursor[run] <= 0x7fu) ++run;
+    input.text = (char*)malloc(run + 1u);
+    if (!input.text) {
+        input.text = (char*)"";
+        input.alloc_failed = 1;
+        input.too_long = 1;
+        return input;
     }
-    input.text[input.length] = '\0';
+    input.owned = 1;
+    for (size_t index = 0u; index < run; ++index)
+        input.text[index] = (char)cursor[index];
+    input.length = run;
+    input.text[run] = '\0';
     return input;
 }
 
@@ -479,11 +505,13 @@ static inline double wcstod(const wchar_t* nptr, wchar_t** endptr) {
     if (!nptr) {
         if (endptr) *endptr = (wchar_t*)0;
         errno = EINVAL;
+        rin_wc_float_release(&input);
         return 0.0;
     }
     if (input.too_long) {
         if (endptr) *endptr = (wchar_t*)(input.start + input.length);
-        errno = ERANGE;
+        errno = input.alloc_failed ? ENOMEM : ERANGE;
+        rin_wc_float_release(&input);
         return 0.0;
     }
 #if defined(RIN_USERSPACE) && !defined(_MSVCRT_COMPAT)
@@ -499,6 +527,7 @@ static inline double wcstod(const wchar_t* nptr, wchar_t** endptr) {
     }
     if (parsed.invalid_input) errno = EINVAL;
     else if (parsed.range_direction != 0 || (parsed.subnormal && parsed.inexact)) errno = ERANGE;
+    rin_wc_float_release(&input);
     return rin_float_parse_binary64_value(parsed.bits);
 }
 
@@ -509,11 +538,13 @@ static inline float wcstof(const wchar_t* nptr, wchar_t** endptr) {
     if (!nptr) {
         if (endptr) *endptr = (wchar_t*)0;
         errno = EINVAL;
+        rin_wc_float_release(&input);
         return 0.0f;
     }
     if (input.too_long) {
         if (endptr) *endptr = (wchar_t*)(input.start + input.length);
-        errno = ERANGE;
+        errno = input.alloc_failed ? ENOMEM : ERANGE;
+        rin_wc_float_release(&input);
         return 0.0f;
     }
 #if defined(RIN_USERSPACE) && !defined(_MSVCRT_COMPAT)
@@ -529,6 +560,7 @@ static inline float wcstof(const wchar_t* nptr, wchar_t** endptr) {
     }
     if (parsed.invalid_input) errno = EINVAL;
     else if (parsed.range_direction != 0 || (parsed.subnormal && parsed.inexact)) errno = ERANGE;
+    rin_wc_float_release(&input);
     return rin_float_parse_binary32_value(parsed.bits);
 }
 
@@ -539,11 +571,13 @@ static inline long double wcstold(const wchar_t* nptr, wchar_t** endptr) {
     if (!nptr) {
         if (endptr) *endptr = (wchar_t*)0;
         errno = EINVAL;
+        rin_wc_float_release(&input);
         return 0.0;
     }
     if (input.too_long) {
         if (endptr) *endptr = (wchar_t*)(input.start + input.length);
-        errno = ERANGE;
+        errno = input.alloc_failed ? ENOMEM : ERANGE;
+        rin_wc_float_release(&input);
         return 0.0;
     }
 #if defined(RIN_FP_HAS_BINARY80)
@@ -563,6 +597,7 @@ static inline long double wcstold(const wchar_t* nptr, wchar_t** endptr) {
         if (parsed.invalid_input) errno = EINVAL;
         else if (parsed.range_direction != 0 || (parsed.subnormal && parsed.inexact))
             errno = ERANGE;
+        rin_wc_float_release(&input);
         return parsed.value;
     }
 #else
@@ -582,6 +617,7 @@ static inline long double wcstold(const wchar_t* nptr, wchar_t** endptr) {
         if (parsed.invalid_input) errno = EINVAL;
         else if (parsed.range_direction != 0 || (parsed.subnormal && parsed.inexact))
             errno = ERANGE;
+        rin_wc_float_release(&input);
         return (long double)rin_float_parse_binary64_value(parsed.bits);
     }
 #endif
@@ -619,23 +655,31 @@ static inline rin_wc_float_input rin_wc_float_prepare_locale(
     const wchar_t* nptr, locale_t locale) {
     rin_wc_float_input input;
     const wchar_t* cursor = nptr;
+    size_t run = 0u;
     input.start = nptr;
     input.length = 0u;
     input.too_long = 0;
-    input.text[0] = '\0';
+    input.alloc_failed = 0;
+    input.owned = 0;
+    input.text = (char*)"";
     if (!nptr) return input;
     while (rin_locale_wide_ctype_test(
         locale, (uint32_t)*cursor, RIN_LOCALE_CTYPE_SPACE))
         ++cursor;
     input.start = cursor;
-    while (*cursor && (uint32_t)*cursor <= 0x7fu) {
-        if (input.length == RIN_WC_FLOAT_MAX) {
-            input.too_long = 1;
-            break;
-        }
-        input.text[input.length++] = (char)*cursor++;
+    while (cursor[run] && (uint32_t)cursor[run] <= 0x7fu) ++run;
+    input.text = (char*)malloc(run + 1u);
+    if (!input.text) {
+        input.text = (char*)"";
+        input.alloc_failed = 1;
+        input.too_long = 1;
+        return input;
     }
-    input.text[input.length] = '\0';
+    input.owned = 1;
+    for (size_t index = 0u; index < run; ++index)
+        input.text[index] = (char)cursor[index];
+    input.length = run;
+    input.text[run] = '\0';
     return input;
 }
 
@@ -646,11 +690,13 @@ static inline double wcstod_l(const wchar_t* nptr, wchar_t** endptr,
     if (!nptr) {
         if (endptr) *endptr = (wchar_t*)0;
         errno = EINVAL;
+        rin_wc_float_release(&input);
         return 0.0;
     }
     if (input.too_long) {
         if (endptr) *endptr = (wchar_t*)(input.start + input.length);
-        errno = ERANGE;
+        errno = input.alloc_failed ? ENOMEM : ERANGE;
+        rin_wc_float_release(&input);
         return 0.0;
     }
     parsed = rin_float_parse_binary64_radix(
@@ -661,6 +707,7 @@ static inline double wcstod_l(const wchar_t* nptr, wchar_t** endptr,
                       : (wchar_t*)nptr;
     if (parsed.invalid_input) errno = EINVAL;
     else if (parsed.range_direction != 0 || (parsed.subnormal && parsed.inexact)) errno = ERANGE;
+    rin_wc_float_release(&input);
     return rin_float_parse_binary64_value(parsed.bits);
 }
 
@@ -671,11 +718,13 @@ static inline float wcstof_l(const wchar_t* nptr, wchar_t** endptr,
     if (!nptr) {
         if (endptr) *endptr = (wchar_t*)0;
         errno = EINVAL;
+        rin_wc_float_release(&input);
         return 0.0f;
     }
     if (input.too_long) {
         if (endptr) *endptr = (wchar_t*)(input.start + input.length);
-        errno = ERANGE;
+        errno = input.alloc_failed ? ENOMEM : ERANGE;
+        rin_wc_float_release(&input);
         return 0.0f;
     }
     parsed = rin_float_parse_binary32_radix(
@@ -686,6 +735,7 @@ static inline float wcstof_l(const wchar_t* nptr, wchar_t** endptr,
                       : (wchar_t*)nptr;
     if (parsed.invalid_input) errno = EINVAL;
     else if (parsed.range_direction != 0 || (parsed.subnormal && parsed.inexact)) errno = ERANGE;
+    rin_wc_float_release(&input);
     return rin_float_parse_binary32_value(parsed.bits);
 }
 
@@ -696,11 +746,13 @@ static inline long double wcstold_l(const wchar_t* nptr, wchar_t** endptr,
     if (!nptr) {
         if (endptr) *endptr = (wchar_t*)0;
         errno = EINVAL;
+        rin_wc_float_release(&input);
         return 0.0;
     }
     if (input.too_long) {
         if (endptr) *endptr = (wchar_t*)(input.start + input.length);
-        errno = ERANGE;
+        errno = input.alloc_failed ? ENOMEM : ERANGE;
+        rin_wc_float_release(&input);
         return 0.0;
     }
 #if defined(RIN_FP_HAS_BINARY80)
@@ -714,6 +766,7 @@ static inline long double wcstold_l(const wchar_t* nptr, wchar_t** endptr,
         if (parsed.invalid_input) errno = EINVAL;
         else if (parsed.range_direction != 0 || (parsed.subnormal && parsed.inexact))
             errno = ERANGE;
+        rin_wc_float_release(&input);
         return parsed.value;
     }
 #else
@@ -727,6 +780,7 @@ static inline long double wcstold_l(const wchar_t* nptr, wchar_t** endptr,
         if (parsed.invalid_input) errno = EINVAL;
         else if (parsed.range_direction != 0 || (parsed.subnormal && parsed.inexact))
             errno = ERANGE;
+        rin_wc_float_release(&input);
         return (long double)rin_float_parse_binary64_value(parsed.bits);
     }
 #endif
