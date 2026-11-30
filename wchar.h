@@ -480,7 +480,10 @@ static inline rin_wc_float_input rin_wc_float_prepare(const wchar_t* nptr) {
     /* The binary parser owns ASCII C-locale whitespace.  Skip any additional
      * wide whitespace here, while retaining the original pointer for the
      * no-conversion endptr contract. */
-    while (iswspace((wint_t)*cursor)) ++cursor;
+    /* U+3000 IDEOGRAPHIC SPACE stays leading whitespace in the C locale: the
+     * C-locale ctype rule is ASCII-only, but the wide conversion contract keeps
+     * U+3000 handling (see LIBC-WIDE-SCANF-ISWSPACE-01). */
+    while (iswspace((wint_t)*cursor) || *cursor == (wchar_t)0x3000) ++cursor;
     input.start = cursor;
     while (cursor[run] && (unsigned int)cursor[run] <= 0x7fu) ++run;
     input.text = (char*)malloc(run + 1u);
