@@ -238,9 +238,37 @@ static const char* rin_strerror_ja_message(int errnum) {
     }
 }
 
-/* The locale name is "ja", optionally followed by a codeset or modifier. */
-static int rin_locale_name_is_japanese(const char* name) {
-    if (name == NULL || name[0] != 'j' || name[1] != 'a') return 0;
+/* French (LC_MESSAGES=fr) translations of a core errno subset.  Entries not listed here
+ * fall back to the C-locale message. */
+static const char* rin_strerror_fr_message(int errnum) {
+    switch (errnum) {
+        case 1:  return "Opération non permise";
+        case 2:  return "Aucun fichier ou dossier de ce type";
+        case 3:  return "Aucun processus de ce type";
+        case 4:  return "Appel système interrompu";
+        case 5:  return "Erreur d'entrée/sortie";
+        case 9:  return "Descripteur de fichier invalide";
+        case 10: return "Pas de processus enfant";
+        case 11: return "La ressource est temporairement indisponible";
+        case 12: return "Mémoire épuisée";
+        case 13: return "Permission refusée";
+        case 17: return "Le fichier existe";
+        case 18: return "Lien entre périphériques différents";
+        case 20: return "Ce n'est pas un dossier";
+        case 21: return "Est un dossier";
+        case 22: return "Argument invalide";
+        case 28: return "Plus d'espace disponible sur le périphérique";
+        case 30: return "Système de fichiers en lecture seule";
+        case 32: return "Tube rompu";
+        case 36: return "Nom de fichier trop long";
+        case 39: return "Le dossier n'est pas vide";
+        default: return NULL;
+    }
+}
+
+/* The locale name is "ja" or "fr", optionally followed by a codeset or modifier. */
+static int rin_locale_name_is(const char* name, char a, char b) {
+    if (name == NULL || name[0] != a || name[1] != b) return 0;
     return name[2] == '\0' || name[2] == '_' || name[2] == '.' || name[2] == '@';
 }
 
@@ -248,8 +276,9 @@ static int rin_locale_name_is_japanese(const char* name) {
  * catalog or the errno has no translation. */
 static const char* rin_strerror_translated(locale_t locale, int errnum) {
     const char* name = rin_locale_l_name(locale, LC_MESSAGES);
-    if (!rin_locale_name_is_japanese(name)) return NULL;
-    return rin_strerror_ja_message(errnum);
+    if (rin_locale_name_is(name, 'j', 'a')) return rin_strerror_ja_message(errnum);
+    if (rin_locale_name_is(name, 'f', 'r')) return rin_strerror_fr_message(errnum);
+    return NULL;
 }
 
 /* The C-locale text, owned per thread.  Kept local so the runtime does not call
