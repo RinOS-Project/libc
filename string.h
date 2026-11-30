@@ -413,6 +413,11 @@ size_t strxfrm(char* dest, const char* src, size_t n);
 #if defined(RIN_USERSPACE) && !defined(_MSVCRT_COMPAT)
 int strcoll_l(const char* s1, const char* s2, locale_t locale);
 size_t strxfrm_l(char* dest, const char* src, size_t n, locale_t locale);
+/* strerror_l: messages for the locale's LC_MESSAGES category; a message
+ * with no translation in that locale falls back to the C-locale text.
+ * Returned pointers to translated messages are static; untranslated
+ * messages follow strerror()'s per-thread lifetime. */
+const char* strerror_l(int errnum, locale_t locale);
 #endif
 
 /* ═══════════════════════════════════════════════════════════════

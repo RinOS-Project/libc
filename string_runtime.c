@@ -188,6 +188,71 @@ size_t strxfrm_l(char* destination, const char* source, size_t capacity,
     return rin_locale_strxfrm(locale, destination, source, capacity);
 }
 
+/* Japanese (LC_MESSAGES=ja) translations of the POSIX core errno set.
+ * Entries not listed here fall back to the C-locale message. */
+static const char* rin_strerror_ja_message(int errnum) {
+    switch (errnum) {
+        case 1:   return "操作は許可されていません";
+        case 2:   return "そのようなファイルまたはディレクトリはありません";
+        case 3:   return "そのようなプロセスはありません";
+        case 4:   return "システムコールが割り込まれました";
+        case 5:   return "入出力エラーです";
+        case 6:   return "そのようなデバイスまたはアドレスはありません";
+        case 7:   return "引数リストが長すぎます";
+        case 8:   return "実行形式が正しくありません";
+        case 9:   return "不正なファイル記述子です";
+        case 10:  return "子プロセスがありません";
+        case 11:  return "リソースは一時的に利用できません";
+        case 12:  return "メモリが不足しています";
+        case 13:  return "許可がありません";
+        case 14:  return "不正なアドレスです";
+        case 16:  return "デバイスまたはリソースがビジーです";
+        case 17:  return "ファイルが存在します";
+        case 18:  return "デバイス間のリンクです";
+        case 19:  return "そのようなデバイスはありません";
+        case 20:  return "ディレクトリではありません";
+        case 21:  return "ディレクトリです";
+        case 22:  return "引数が不正です";
+        case 23:  return "ファイルテーブルがオーバーフローしました";
+        case 24:  return "開いているファイルが多すぎます";
+        case 25:  return "デバイスに対して不適切な ioctl です";
+        case 26:  return "テキストファイルがビジーです";
+        case 27:  return "ファイルが大きすぎます";
+        case 28:  return "デバイスに空き領域がありません";
+        case 29:  return "不正なシークです";
+        case 30:  return "読み取り専用のファイルシステムです";
+        case 31:  return "リンクが多すぎます";
+        case 32:  return "パイプが壊れています";
+        case 33:  return "数学関数の定義域外の引数です";
+        case 34:  return "数値結果が範囲外です";
+        case 35:  return "リソースのデッドロックが発生します";
+        case 36:  return "ファイル名が長すぎます";
+        case 37:  return "利用可能なロックがありません";
+        case 38:  return "関数は実装されていません";
+        case 39:  return "ディレクトリが空ではありません";
+        case 40:  return "シンボリックリンクが多すぎます";
+        case 88:  return "不正なバイト列です";
+        case 110: return "接続がタイムアウトしました";
+        case 125: return "操作はキャンセルされました";
+        default:  return NULL;
+    }
+}
+
+/* The locale name is "ja", optionally followed by a codeset or modifier. */
+static int rin_locale_name_is_japanese(const char* name) {
+    if (name == NULL || name[0] != 'j' || name[1] != 'a') return 0;
+    return name[2] == '\0' || name[2] == '_' || name[2] == '.' || name[2] == '@';
+}
+
+const char* strerror_l(int errnum, locale_t locale) {
+    const char* name = rin_locale_l_name(locale, LC_MESSAGES);
+    if (rin_locale_name_is_japanese(name)) {
+        const char* translated = rin_strerror_ja_message(errnum);
+        if (translated != NULL) return translated;
+    }
+    return strerror(errnum);
+}
+
 size_t strlcpy(char* destination, const char* source, size_t size) {
     size_t source_length = 0u;
     size_t copied = 0u;
