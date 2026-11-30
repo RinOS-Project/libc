@@ -336,6 +336,13 @@ static int rin_pthread_mutex_robust_lock(pthread_mutex_t* mutex,
                                      ? FUTEX_CLOCK_REALTIME : 0)),
                         (int)state, wait_deadline,
                         FUTEX_BITSET_MATCH_ANY);
+                    /* EAGAIN (state changed) is folded into 0 by the shared
+                     * policy; detect it from the raw errno so the recheck
+                     * returns instead of re-waiting on a changed word. */
+                    if (wait_result == -1 && errno == EAGAIN) {
+                        wait_error = EAGAIN;
+                        break;
+                    }
                     wait_error = rin_pthread_futex_wait_error(
                         wait_result, errno);
                 } while (wait_error == 0 || wait_error == EINTR);
@@ -1454,6 +1461,13 @@ static int rin_pthread_mutex_timedlock_impl(
                                     (clock_id == CLOCK_REALTIME
                                          ? FUTEX_CLOCK_REALTIME : 0)),
                             2, wait_deadline, FUTEX_BITSET_MATCH_ANY);
+                        /* The shared error policy folds EAGAIN into 0, so a
+                         * changed word must be recognised from the raw errno;
+                         * otherwise this recheck would loop on it forever. */
+                        if (wait_result == -1 && errno == EAGAIN) {
+                            wait_error = EAGAIN;
+                            break;
+                        }
                         wait_error = rin_pthread_futex_wait_error(
                             wait_result, errno);
                     } while (wait_error == 0 || wait_error == EINTR);
