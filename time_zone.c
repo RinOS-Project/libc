@@ -209,7 +209,8 @@ static int rin_time_zone_remote_offset(const char* zone, int64_t epoch,
         *in_dst = is_daylight != 0;
         return 1;
     }
-    errno = EIO;
+    /* No provider can resolve a zone name: the TZ value itself is invalid. */
+    errno = EINVAL;
     return 0;
 }
 
@@ -1096,7 +1097,8 @@ static int rin_time_zone_parse(const char* text, RinTimeZone* output) {
             if (!rin_time_zone_remote_provider_available() &&
                 rin_time_zone_named(text + 1, output))
                 return 1;
-            errno = EIO;
+            /* Without a provider an unrecognized name is not a valid zone. */
+            errno = rin_time_zone_remote_provider_available() ? EIO : EINVAL;
             return 0;
         }
         if (rin_time_zone_named(text + 1, output)) return 1;
@@ -1109,7 +1111,7 @@ static int rin_time_zone_parse(const char* text, RinTimeZone* output) {
         if (!rin_time_zone_remote_provider_available() &&
             rin_time_zone_named(text, output))
             return 1;
-        errno = EIO;
+        errno = rin_time_zone_remote_provider_available() ? EIO : EINVAL;
         return 0;
     }
     if (rin_time_zone_named(text, output)) return 1;
@@ -1176,9 +1178,15 @@ static int rin_time_zone_refresh(void) {
         have_current_environment_generation =
             rin_time_zone_environment_generation(
                 &current_environment_generation);
-        if (have_current_environment_generation &&
-            current_environment_generation != environment_generation)
+        /* UINT_MAX marks an external environ table that was never managed by
+         * the environment runtime, so it has no generation to validate. Accept
+         * it once, uncached, instead of retrying into EAGAIN. */
+        if (environment_generation == UINT_MAX) {
+            cacheable = 0;
+        } else if (have_current_environment_generation &&
+                   current_environment_generation != environment_generation) {
             continue;
+        }
         if (!have_current_environment_generation) cacheable = 0;
         if (source == RIN_TIME_ZONE_CACHE_SOURCE_SYSTEM_PROVIDER &&
             cacheable) {
