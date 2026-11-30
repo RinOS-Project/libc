@@ -244,13 +244,34 @@ static int rin_locale_name_is_japanese(const char* name) {
     return name[2] == '\0' || name[2] == '_' || name[2] == '.' || name[2] == '@';
 }
 
-const char* strerror_l(int errnum, locale_t locale) {
+/* Translated text for a locale's LC_MESSAGES category, or NULL when the locale has no
+ * catalog or the errno has no translation. */
+static const char* rin_strerror_translated(locale_t locale, int errnum) {
     const char* name = rin_locale_l_name(locale, LC_MESSAGES);
-    if (rin_locale_name_is_japanese(name)) {
-        const char* translated = rin_strerror_ja_message(errnum);
-        if (translated != NULL) return translated;
-    }
-    return strerror(errnum);
+    if (!rin_locale_name_is_japanese(name)) return NULL;
+    return rin_strerror_ja_message(errnum);
+}
+
+/* The C-locale text, owned per thread.  Kept local so the runtime does not call
+ * back into the inline strerror() that consults this file's hook. */
+static const char* rin_strerror_english(int errnum) {
+    static _Thread_local char unknown[_RIN_STRERROR_UNKNOWN_MESSAGE_CAPACITY];
+    const char* known = _rin_strerror_known_message(errnum);
+    if (known) return known;
+    (void)_rin_strerror_unknown_message(errnum, unknown);
+    return unknown;
+}
+
+const char* strerror_l(int errnum, locale_t locale) {
+    const char* translated = rin_strerror_translated(locale, errnum);
+    return translated ? translated : rin_strerror_english(errnum);
+}
+
+/* Hook used by the inline strerror(): the thread's current locale, when it has a
+ * translation for errnum.  NULL keeps the C-locale text. */
+const char* rin_strerror_thread_locale(int errnum) {
+    locale_t current = uselocale((locale_t)0);
+    return rin_strerror_translated(current, errnum);
 }
 
 size_t strlcpy(char* destination, const char* source, size_t size) {

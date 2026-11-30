@@ -590,7 +590,20 @@ static inline size_t _rin_strerror_unknown_message(int errnum, char* buffer) {
     return output;
 }
 
+/* Thread-locale translation, provided by string_runtime.c when it is linked.  A weak
+ * reference keeps programs that do not link the runtime on the C-locale text. */
+#if defined(__GNUC__) || defined(__clang__)
+const char* rin_strerror_thread_locale(int errnum) __attribute__((weak));
+#define _RIN_STRERROR_HAS_THREAD_LOCALE_HOOK 1
+#endif
+
 RIN_STRING_INLINE const char* strerror(int errnum) {
+#ifdef _RIN_STRERROR_HAS_THREAD_LOCALE_HOOK
+    if (rin_strerror_thread_locale) {
+        const char* translated = rin_strerror_thread_locale(errnum);
+        if (translated) return translated;
+    }
+#endif
     const char* known = _rin_strerror_known_message(errnum);
     /* The returned pointer remains valid until this thread's next strerror
      * call.  A process-global buffer would let a concurrent lookup rewrite a
