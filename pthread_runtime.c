@@ -1409,6 +1409,8 @@ static int rin_pthread_mutex_timedlock_impl(
     if (!mutex || !abstime) return EINVAL;
     if (clock_id != CLOCK_REALTIME && clock_id != CLOCK_MONOTONIC)
         return EINVAL;
+    if (abstime->tv_nsec < 0 || abstime->tv_nsec >= 1000000000L)
+        return EINVAL;
     pthread_t self = _RIN_PTHREAD_RUNTIME_SELF();
     pthread_t owner = rin_pthread_mutex_owner_token(mutex, self);
     int type = rin_pthread_mutex_type(mutex);
@@ -1791,6 +1793,8 @@ static int rin_pthread_cond_timedwait_impl(
     if (!cond || !mutex || !abstime) return EINVAL;
     pthread_testcancel();
     if (clock_id != CLOCK_REALTIME && clock_id != CLOCK_MONOTONIC)
+        return EINVAL;
+    if (abstime->tv_nsec < 0 || abstime->tv_nsec >= 1000000000L)
         return EINVAL;
     result = _rin_time_snapshot_user_timespec(
         clock_id, abstime, &checked_abstime);
@@ -2235,6 +2239,8 @@ static int rin_pthread_rwlock_timedlock_impl(
     if (!rwlock || !abstime) return EINVAL;
 
     if (clock_id != CLOCK_REALTIME && clock_id != CLOCK_MONOTONIC)
+        return EINVAL;
+    if (abstime->tv_nsec < 0 || abstime->tv_nsec >= 1000000000L)
         return EINVAL;
     if (!writer) {
         result = rin_pthread_rwlock_reader_try_acquire(
