@@ -102,6 +102,39 @@ static inline int _rin_stdio_win_open_flags(unsigned int flags)
     return oflag | _RIN_STDIO_WIN_O_BINARY;
 }
 
+/* MSVCRT has no descriptor status query, so the open flags issued through
+ * this adapter are recorded per descriptor.  F_GETFL answers from the record;
+ * a descriptor that was not opened here reports EBADF rather than a guessed
+ * mode, so fdopen() stays fail-closed for foreign descriptors. */
+#ifndef F_GETFL
+#define F_GETFL 3 /* RinOS value; see fcntl.h */
+#endif
+#define _RIN_STDIO_WIN_FD_TABLE_SIZE 1024
+/* The tracked marker lives above every open-flag bit, so it cannot clash with
+ * an access mode or O_APPEND. */
+#define _RIN_STDIO_WIN_FD_TRACKED 0x80000000u
+static unsigned int _rin_stdio_win_fd_flags[_RIN_STDIO_WIN_FD_TABLE_SIZE];
+
+static inline void _rin_stdio_win_fd_record(int fd, unsigned int flags)
+{
+    if (fd >= 0 && fd < _RIN_STDIO_WIN_FD_TABLE_SIZE)
+        _rin_stdio_win_fd_flags[fd] = flags | _RIN_STDIO_WIN_FD_TRACKED;
+}
+
+static inline void _rin_stdio_win_fd_forget(int fd)
+{
+    if (fd >= 0 && fd < _RIN_STDIO_WIN_FD_TABLE_SIZE)
+        _rin_stdio_win_fd_flags[fd] = 0u;
+}
+
+static inline intptr_t _rin_stdio_win_fd_status(int fd)
+{
+    if (fd < 0 || fd >= _RIN_STDIO_WIN_FD_TABLE_SIZE ||
+        (_rin_stdio_win_fd_flags[fd] & _RIN_STDIO_WIN_FD_TRACKED) == 0u)
+        return -(intptr_t)EBADF;
+    return (intptr_t)(_rin_stdio_win_fd_flags[fd] & ~_RIN_STDIO_WIN_FD_TRACKED);
+}
+
 static inline intptr_t _rin_stdio_win_syscall0(uintptr_t number)
 {
     if (number == (uintptr_t)SYS_GETPID)
@@ -113,8 +146,11 @@ static inline intptr_t _rin_stdio_win_syscall1(uintptr_t number,
                                                uintptr_t a1)
 {
     switch (number) {
-        case SYS_CLOSE:
-            return _rin_stdio_win_result_int(_rin_host_close((int)a1));
+        case SYS_CLOSE: {
+            int result = _rin_host_close((int)a1);
+            if (result == 0) _rin_stdio_win_fd_forget((int)a1);
+            return _rin_stdio_win_result_int(result);
+        }
         case SYS_UNLINK:
             return _rin_stdio_win_result_int(
                 _rin_host_unlink((const char*)a1));
@@ -147,11 +183,16 @@ static inline intptr_t _rin_stdio_win_syscall3(uintptr_t number,
             return _rin_stdio_win_result_int(
                 _rin_host_write((int)a1, (const void*)a2,
                                 (unsigned int)a3));
-        case SYS_OPEN:
-            return _rin_stdio_win_result_int(_rin_host_open(
+        case SYS_OPEN: {
+            int fd = _rin_host_open(
                 (const char*)a1,
                 _rin_stdio_win_open_flags((unsigned int)a2),
-                (int)(_RIN_STDIO_WIN_S_IREAD | _RIN_STDIO_WIN_S_IWRITE)));
+                (int)(_RIN_STDIO_WIN_S_IREAD | _RIN_STDIO_WIN_S_IWRITE));
+            if (fd >= 0)
+                _rin_stdio_win_fd_record(fd, (unsigned int)a2 &
+                                             (O_ACCMODE | O_APPEND));
+            return _rin_stdio_win_result_int(fd);
+        }
         case SYS_SEEK: {
             /* Legacy word-sized seek: signed offset in, new position out. */
             long long position = _rin_host_lseeki64(
@@ -161,8 +202,9 @@ static inline intptr_t _rin_stdio_win_syscall3(uintptr_t number,
             return (intptr_t)position;
         }
         case SYS_FCNTL:
-            /* MSVCRT has no descriptor status query; reporting ENOSYS keeps
-             * fdopen()/freopen() fail-closed instead of guessing a mode. */
+            if ((unsigned int)a2 == (unsigned int)F_GETFL)
+                return _rin_stdio_win_fd_status((int)a1);
+            /* Descriptor status changes are not supported on the host. */
             return -(intptr_t)ENOSYS;
         default:
             return -(intptr_t)ENOSYS;
