@@ -1482,6 +1482,10 @@ static inline int timer_create(clockid_t clock_id,
     int notify = SIGEV_SIGNAL;
     int signo = SIGALRM;
     thread_value.sival_ptr = (void*)0;
+    (void)thread_function;
+    (void)thread_value;
+    (void)thread_attributes;
+    (void)created_id;
     if (!timer_id) {
         errno = EFAULT;
         return -1;

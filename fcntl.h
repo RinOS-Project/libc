@@ -24,48 +24,6 @@
 /* Publish the descriptor-relative path flags before any dependent header can
  * recurse through stat.h, so path-at users see the same ABI constants as
  * direct fcntl consumers. */
-#ifndef AT_FDCWD
-#define AT_FDCWD            (-100) /* カレントディレクトリ */
-#endif
-#ifndef AT_SYMLINK_NOFOLLOW
-#define AT_SYMLINK_NOFOLLOW 0x100  /* シンボリックリンクを辿らない */
-#endif
-#ifndef AT_REMOVEDIR
-#define AT_REMOVEDIR        0x200  /* ディレクトリを削除 */
-#endif
-#ifndef AT_SYMLINK_FOLLOW
-#define AT_SYMLINK_FOLLOW   0x400  /* シンボリックリンクを辿る */
-#endif
-#ifndef AT_NO_AUTOMOUNT
-#define AT_NO_AUTOMOUNT     0x800  /* 自動マウントしない */
-#endif
-#ifndef AT_EMPTY_PATH
-#define AT_EMPTY_PATH       0x1000 /* 空パスを許可 */
-#endif
-#ifndef AT_STATX_SYNC_TYPE
-#define AT_STATX_SYNC_TYPE  0x6000
-#endif
-#ifndef AT_STATX_FORCE_SYNC
-#define AT_STATX_FORCE_SYNC 0x2000
-#endif
-#ifndef AT_STATX_DONT_SYNC
-#define AT_STATX_DONT_SYNC  0x4000
-#endif
-#ifndef AT_EACCESS
-#define AT_EACCESS          0x200  /* 実効IDでアクセスチェック */
-#endif
-#ifndef RENAME_NOREPLACE
-#define RENAME_NOREPLACE  (1u << 0)
-#endif
-#ifndef RENAME_EXCHANGE
-#define RENAME_EXCHANGE   (1u << 1)
-#endif
-#ifndef RENAME_WHITEOUT
-#define RENAME_WHITEOUT   (1u << 2)
-#endif
-#ifndef RIN_PATH_AT_RENAME_IF_NEWER
-#define RIN_PATH_AT_RENAME_IF_NEWER 0x0010u
-#endif
 
 #include "stddef.h"
 #include "stdarg.h"
