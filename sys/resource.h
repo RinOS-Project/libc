@@ -540,6 +540,12 @@ static inline int getrusage(int who, struct rusage* usage) {
     }
     status = __rin_getrusage_status_result(_RIN_GETRUSAGE_SYSCALL2(
         SYS_GETRUSAGE, (uintptr_t)(intptr_t)who, (uintptr_t)usage));
+    if (status != 0) {
+        /* A failed call must not expose a partially written usage record. */
+        unsigned char* bytes = (unsigned char*)usage;
+        size_t index;
+        for (index = 0u; index < sizeof(*usage); ++index) bytes[index] = 0u;
+    }
     return status;
 }
 

@@ -196,6 +196,9 @@ static inline pid_t waitpid(pid_t pid, int* wstatus, int options) {
         _RIN_WAIT_SYSCALL3(SYS_WAIT, (uintptr_t)(intptr_t)pid,
                            (uintptr_t)wstatus,
                            (uintptr_t)(unsigned int)options));
+    /* A failed wait reports no status. Zeroing it keeps a caller that ignores
+     * the return value from decoding a stale or partial status word. */
+    if (result < 0 && wstatus) *wstatus = 0;
     __rin_pthread_cancel_point_if_linked();
     return result;
 }
@@ -257,8 +260,23 @@ static inline int waitid(idtype_t idtype, id_t id, siginfo_t* infop,
         SYS_WAITID, (uintptr_t)(int32_t)idtype, (uintptr_t)(uint32_t)id,
         (uintptr_t)infop, (uintptr_t)(unsigned int)wait_flags);
     __rin_pthread_cancel_point_if_linked();
-    if (__rin_waitid_event_result(result) != 0) return -1;
-    if (result == 0) return 0;
+    if (__rin_waitid_event_result(result) != 0) {
+        /* The kernel may have written part of the siginfo record before it
+         * failed. A failed call never exposes a partial child event. */
+        unsigned char* bytes = (unsigned char*)infop;
+        size_t index;
+        for (index = 0u; index < sizeof(*infop); ++index) bytes[index] = 0u;
+        return -1;
+    }
+    if (result == 0) {
+        /* POSIX: with WNOHANG and no waitable child, si_signo and si_pid are
+         * zero. The other siginfo fields are unspecified in that case. */
+        if ((options & WNOHANG) != 0) {
+            infop->si_signo = 0;
+            infop->si_pid = 0;
+        }
+        return 0;
+    }
     /* The private kernel boundary returns the visible child PID to
      * distinguish an event from WNOHANG's zero result. POSIX waitid itself
      * returns zero after the siginfo copy has committed. */
@@ -330,10 +348,20 @@ static inline pid_t wait4(pid_t pid, int* wstatus, int options, struct rusage* r
         return (pid_t)-1;
     }
     if (rusage) {
+        /* The usage record has defined contents on every return: it starts
+         * zeroed for the kernel to fill, and a failed call clears any partial
+         * write rather than exposing it. */
+        unsigned char* bytes = (unsigned char*)rusage;
+        size_t index;
+        for (index = 0u; index < sizeof(*rusage); ++index) bytes[index] = 0u;
         result = __rin_wait_pid_result(
             _RIN_WAIT_SYSCALL4(SYS_WAIT4, (uintptr_t)(intptr_t)pid,
                                (uintptr_t)wstatus, (uintptr_t)(unsigned int)options,
                                (uintptr_t)rusage));
+        if (result < 0) {
+            for (index = 0u; index < sizeof(*rusage); ++index)
+                bytes[index] = 0u;
+        }
         __rin_pthread_cancel_point_if_linked();
         return result;
     }
