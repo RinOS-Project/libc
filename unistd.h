@@ -64,6 +64,7 @@
 #include "stdlib.h"
 #include "sys/syscall.h"
 #include "fcntl.h"
+#include "internal/path_at_request.h"
 #include "sys/stat.h"
 #include "sys/statvfs.h"
 #include "sys/ioctl.h"
@@ -1567,6 +1568,33 @@ static inline int execveat(int dirfd, const char* pathname,
 #endif
     if (normalized_result >= 0) errno = EIO;
     return -1;
+}
+
+/* readlinkat() is a POSIX <unistd.h> name. It is owned here, not in fcntl.h,
+ * so a hosted build whose fcntl.h is the host header still has it. */
+static inline ssize_t readlinkat(int dirfd, const char* pathname, char* buf,
+                                 size_t bufsiz) {
+    RinPathAtCallV1 call;
+    intptr_t result;
+    if (!pathname || !buf) {
+        errno = EFAULT;
+        return -1;
+    }
+    _rin_path_at_init(&call, RIN_PATH_AT_READLINK);
+    call.dirfd = dirfd;
+    call.path1 = (uint64_t)(uintptr_t)pathname;
+    call.buffer = (uint64_t)(uintptr_t)buf;
+    call.buffer_size = (uint64_t)bufsiz;
+    result = _rin_path_at_value(&call);
+    if (result < 0 || (uint64_t)result > (uint64_t)bufsiz) {
+        if (result >= 0) errno = EIO;
+        return -1;
+    }
+    if ((uint64_t)result > (uint64_t)SSIZE_MAX) {
+        errno = EOVERFLOW;
+        return -1;
+    }
+    return (ssize_t)result;
 }
 
 static inline ssize_t __rin_unistd_readlink_fd(

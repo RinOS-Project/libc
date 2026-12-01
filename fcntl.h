@@ -64,6 +64,7 @@
 #endif
 
 #include "internal/user_snapshot.h"
+#include "internal/path_at_request.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -349,36 +350,12 @@ static inline int open(const char* pathname, int flags, ...) {
     return fd;
 }
 
-static inline void _fcntl_path_at_init(RinPathAtCallV1* call,
-                                       unsigned int operation) {
-    size_t index;
-    for (index = 0u; index < sizeof(*call); ++index)
-        ((unsigned char*)call)[index] = 0u;
-    call->struct_size = (uint32_t)sizeof(*call);
-    call->version = RIN_PATH_AT_CALL_VERSION;
-    call->operation = (uint16_t)operation;
-    call->dirfd = AT_FDCWD;
-    call->secondary_dirfd = AT_FDCWD;
-}
-
-static inline intptr_t _fcntl_path_at_value(RinPathAtCallV1* call) {
-    intptr_t result = _RIN_FCNTL_PATH_AT_CALL(call);
-    if (result < 0) {
-        errno = result >= -4095L ? (int)-result : EIO;
-        return -1;
-    }
-    return result;
-}
-
-static inline int _fcntl_path_at_zero(RinPathAtCallV1* call) {
-    intptr_t result = _fcntl_path_at_value(call);
-    if (result < 0) return -1;
-    if (result != 0) {
-        errno = EIO;
-        return -1;
-    }
-    return 0;
-}
+/* The request helpers are shared with unistd.h (readlinkat), so they live in
+ * internal/path_at_request.h; these names stay as aliases for fcntl users. */
+#define _fcntl_path_at_init(call, operation) \
+    _rin_path_at_init((call), (operation))
+#define _fcntl_path_at_value(call) _rin_path_at_value((call))
+#define _fcntl_path_at_zero(call) _rin_path_at_zero((call))
 
 /* All descriptor-relative pathname operations use a single fixed-width ABI.
  * This keeps path joining, directory-FD validation, and absolute-path
@@ -1156,29 +1133,6 @@ static inline int unlinkat(int dirfd, const char* pathname, int flags) {
     return _fcntl_path_at_zero(&call);
 }
 
-static inline ssize_t readlinkat(int dirfd, const char* pathname, char* buf, size_t bufsiz) {
-    RinPathAtCallV1 call;
-    intptr_t result;
-    if (!pathname || !buf) {
-        errno = EFAULT;
-        return -1;
-    }
-    _fcntl_path_at_init(&call, RIN_PATH_AT_READLINK);
-    call.dirfd = dirfd;
-    call.path1 = (uint64_t)(uintptr_t)pathname;
-    call.buffer = (uint64_t)(uintptr_t)buf;
-    call.buffer_size = (uint64_t)bufsiz;
-    result = _fcntl_path_at_value(&call);
-    if (result < 0 || (uint64_t)result > (uint64_t)bufsiz) {
-        if (result >= 0) errno = EIO;
-        return -1;
-    }
-    if ((uint64_t)result > (uint64_t)SSIZE_MAX) {
-        errno = EOVERFLOW;
-        return -1;
-    }
-    return (ssize_t)result;
-}
 
 #ifdef __cplusplus
 }
