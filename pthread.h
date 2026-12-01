@@ -854,6 +854,19 @@ extern int pthread_attr_setaffinity_np(pthread_attr_t* attr,
                                        const cpu_set_t* cpuset);
 #endif
 
+/* GNU extensions: timed and try joins.  The timed forms wait with a
+ * monotonic deadline derived from the caller's clock at entry.  EBUSY reports
+ * a running target to the try form; ETIMEDOUT reports an expired deadline. */
+#if defined(_RIN_USE_GNU_PTHREAD) || \
+    defined(RIN_PTHREAD_RUNTIME_IMPLEMENTATION)
+extern int pthread_tryjoin_np(pthread_t thread, void** retval);
+extern int pthread_timedjoin_np(pthread_t thread, void** retval,
+                                const struct timespec* abstime);
+extern int pthread_clockjoin_np(pthread_t thread, void** retval,
+                                clockid_t clock_id,
+                                const struct timespec* abstime);
+#endif
+
 /* GNU extension: get attributes of running thread */
 #if defined(_RIN_USE_GNU_PTHREAD) || \
     defined(RIN_PTHREAD_RUNTIME_IMPLEMENTATION)

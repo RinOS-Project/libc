@@ -399,6 +399,21 @@ static int rin_pthread_mutex_robust_lock(pthread_mutex_t* mutex,
     _syscall1((uintptr_t)SYS_THREAD_JOIN, (uintptr_t)(thread))
 #endif
 
+#ifndef _RIN_PTHREAD_RUNTIME_JOIN_TRY
+#define _RIN_PTHREAD_RUNTIME_JOIN_TRY(thread) \
+    _syscall1((uintptr_t)SYS_THREAD_JOIN_TRY_V1, (uintptr_t)(thread))
+#endif
+
+#ifndef _RIN_PTHREAD_JOIN_CLOCK
+#define _RIN_PTHREAD_JOIN_CLOCK(clock_id, value) \
+    clock_gettime((clockid_t)(clock_id), (value))
+#endif
+
+#ifndef _RIN_PTHREAD_JOIN_SNAPSHOT
+#define _RIN_PTHREAD_JOIN_SNAPSHOT(clock_id, value, snapshot) \
+    _rin_time_snapshot_user_timespec((clock_id), (value), (snapshot))
+#endif
+
 #ifndef _RIN_PTHREAD_RUNTIME_SELF
 #define _RIN_PTHREAD_RUNTIME_SELF() pthread_self()
 #endif
@@ -1190,6 +1205,27 @@ int pthread_attr_getaffinity_np(const pthread_attr_t* attr,
     return 0;
 }
 
+/* Exit-value handoff and stack release after a join has reaped the target.
+ * Shared by the blocking, try, and timed joins; the caller has already
+ * observed the single reap. */
+static int rin_pthread_join_finish(pthread_t thread, void** retval) {
+    rin_pthread_cancel_take_exit(thread, retval);
+
+    {
+        void* alloc_base = NULL;
+        uintptr_t alloc_size = 0;
+        int alloc_kind = RIN_THREAD_ALLOC_NONE;
+        int ignored_detached = 0;
+        if (rin_thread_stack_take(thread, &alloc_base, &alloc_size, &alloc_kind, &ignored_detached) == 0) {
+            if (alloc_kind == RIN_THREAD_ALLOC_MMAP) {
+                (void)_RIN_PTHREAD_RUNTIME_MUNMAP((uintptr_t)alloc_base, alloc_size);
+            }
+        }
+    }
+
+    return 0;
+}
+
 static int rin_pthread_join_impl(pthread_t thread, void** retval) {
     int detached = 0;
     if (retval) *retval = NULL;
@@ -1222,21 +1258,134 @@ static int rin_pthread_join_impl(pthread_t thread, void** retval) {
         }
     }
 
-    rin_pthread_cancel_take_exit(thread, retval);
+    return rin_pthread_join_finish(thread, retval);
+}
 
-    {
-        void* alloc_base = NULL;
-        uintptr_t alloc_size = 0;
-        int alloc_kind = RIN_THREAD_ALLOC_NONE;
-        int ignored_detached = 0;
-        if (rin_thread_stack_take(thread, &alloc_base, &alloc_size, &alloc_kind, &ignored_detached) == 0) {
-            if (alloc_kind == RIN_THREAD_ALLOC_MMAP) {
-                (void)_RIN_PTHREAD_RUNTIME_MUNMAP((uintptr_t)alloc_base, alloc_size);
-            }
-        }
+/* Timed and try joins (GNU).  The kernel offers a non-blocking join
+ * (SYS_THREAD_JOIN_TRY_V1) that reaps an exited target exactly once and
+ * reports EBUSY for a running one.  Waiting is done here on a private futex
+ * with a monotonic absolute deadline, so the caller's clock only sets the
+ * deadline once at entry.  Backoff starts at 100 us and doubles to 10 ms,
+ * bounding both wake latency and wasted wakeups. */
+#define RIN_PTHREAD_JOIN_BACKOFF_MIN_NS 100000L
+#define RIN_PTHREAD_JOIN_BACKOFF_MAX_NS 10000000L
+
+static volatile unsigned int g_rin_pthread_join_sleep_word = 0u;
+
+static long long rin_pthread_join_ns(const struct timespec* value) {
+    return (long long)value->tv_sec * 1000000000LL + (long long)value->tv_nsec;
+}
+
+static int rin_pthread_join_now(clockid_t clock_id, long long* out) {
+    struct timespec now;
+    if (_RIN_PTHREAD_JOIN_CLOCK(clock_id, &now) != 0) {
+        return errno != 0 ? errno : EINVAL;
+    }
+    *out = rin_pthread_join_ns(&now);
+    return 0;
+}
+
+/* Sleeps until the monotonic deadline or an early wake (spurious, EINTR).
+ * The word never changes, so only the timeout or a signal ends the wait. */
+static void rin_pthread_join_sleep_until(long long deadline_mono) {
+    struct timespec until;
+    until.tv_sec = (time_t)(deadline_mono / 1000000000LL);
+    until.tv_nsec = (long)(deadline_mono % 1000000000LL);
+    (void)_RIN_PTHREAD_RUNTIME_FUTEX_BITSET(
+        &g_rin_pthread_join_sleep_word,
+        FUTEX_WAIT_BITSET_PRIVATE, 0u, &until, FUTEX_BITSET_MATCH_ANY);
+}
+
+static int rin_pthread_timed_join_impl(pthread_t thread, void** retval,
+                                       int use_deadline, clockid_t clock_id,
+                                       const struct timespec* abstime) {
+    int detached = 0;
+    long long deadline_mono = 0;
+    long long backoff_ns = RIN_PTHREAD_JOIN_BACKOFF_MIN_NS;
+    if (retval) *retval = NULL;
+    if (thread == 0u) return ESRCH;
+    _RIN_PTHREAD_RUNTIME_TESTCANCEL();
+
+    if (use_deadline) {
+        struct timespec checked_abstime;
+        long long now_clock = 0;
+        long long now_mono = 0;
+        int result;
+        if (clock_id != CLOCK_REALTIME && clock_id != CLOCK_MONOTONIC)
+            return EINVAL;
+        if (!abstime || abstime->tv_nsec < 0 ||
+            abstime->tv_nsec >= 1000000000L)
+            return EINVAL;
+        result = _RIN_PTHREAD_JOIN_SNAPSHOT(
+            clock_id, abstime, &checked_abstime);
+        if (result != 0) return result;
+        result = rin_pthread_join_now(clock_id, &now_clock);
+        if (result != 0) return result;
+        result = rin_pthread_join_now(CLOCK_MONOTONIC, &now_mono);
+        if (result != 0) return result;
+        /* Convert the remaining span of the caller's clock to the monotonic
+         * deadline once.  An already-expired deadline still gets one try. */
+        deadline_mono = now_mono +
+            (rin_pthread_join_ns(&checked_abstime) - now_clock);
     }
 
-    return 0;
+    rin_thread_stack_lock_acquire();
+    rin_thread_stack_rec_t* rec = rin_thread_stack_find_locked(thread);
+    if (rec) detached = rec->detached;
+    rin_thread_stack_lock_release();
+    if (detached) return EINVAL;
+
+    for (;;) {
+        intptr_t ret;
+        int error;
+        long long now_mono = 0;
+        _RIN_PTHREAD_RUNTIME_TESTCANCEL();
+        ret = _RIN_PTHREAD_RUNTIME_JOIN_TRY(thread);
+        if (ret == 0) return rin_pthread_join_finish(thread, retval);
+        error = rin_pthread_syscall_error(ret);
+        if (error != EBUSY) return error;
+        if (!use_deadline) return EBUSY;
+
+        if (rin_pthread_join_now(CLOCK_MONOTONIC, &now_mono) != 0)
+            return EINVAL;
+        if (now_mono >= deadline_mono) return ETIMEDOUT;
+        {
+            long long step = deadline_mono - now_mono;
+            if (step > backoff_ns) step = backoff_ns;
+            rin_pthread_join_sleep_until(now_mono + step);
+        }
+        if (backoff_ns < RIN_PTHREAD_JOIN_BACKOFF_MAX_NS) {
+            backoff_ns *= 2;
+            if (backoff_ns > RIN_PTHREAD_JOIN_BACKOFF_MAX_NS)
+                backoff_ns = RIN_PTHREAD_JOIN_BACKOFF_MAX_NS;
+        }
+    }
+}
+
+int pthread_tryjoin_np(pthread_t thread, void** retval) {
+    int saved_errno = errno;
+    int result = rin_pthread_timed_join_impl(
+        thread, retval, 0, CLOCK_MONOTONIC, NULL);
+    errno = saved_errno;
+    return result;
+}
+
+int pthread_timedjoin_np(pthread_t thread, void** retval,
+                         const struct timespec* abstime) {
+    int saved_errno = errno;
+    int result = rin_pthread_timed_join_impl(
+        thread, retval, 1, CLOCK_REALTIME, abstime);
+    errno = saved_errno;
+    return result;
+}
+
+int pthread_clockjoin_np(pthread_t thread, void** retval, clockid_t clock_id,
+                         const struct timespec* abstime) {
+    int saved_errno = errno;
+    int result = rin_pthread_timed_join_impl(
+        thread, retval, 1, clock_id, abstime);
+    errno = saved_errno;
+    return result;
 }
 
 int pthread_join(pthread_t thread, void** retval) {
