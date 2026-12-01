@@ -40,7 +40,10 @@ typedef enum {
     RIN_ICONV_ENCODING_LATIN1,
     RIN_ICONV_ENCODING_UTF16,
     RIN_ICONV_ENCODING_UTF16BE,
-    RIN_ICONV_ENCODING_UTF16LE
+    RIN_ICONV_ENCODING_UTF16LE,
+    RIN_ICONV_ENCODING_UTF32,
+    RIN_ICONV_ENCODING_UTF32BE,
+    RIN_ICONV_ENCODING_UTF32LE
 } RinIconvEncoding;
 
 typedef struct RinIconvDescriptor {
@@ -159,6 +162,13 @@ static RinIconvEncoding rin_iconv_encoding_from_name(const char* name) {
         return RIN_ICONV_ENCODING_UTF16BE;
     if (rin_iconv_name_equals(normalized, "UTF16LE"))
         return RIN_ICONV_ENCODING_UTF16LE;
+    if (rin_iconv_name_equals(normalized, "UTF32") ||
+        rin_iconv_name_equals(normalized, "UCS4"))
+        return RIN_ICONV_ENCODING_UTF32;
+    if (rin_iconv_name_equals(normalized, "UTF32BE"))
+        return RIN_ICONV_ENCODING_UTF32BE;
+    if (rin_iconv_name_equals(normalized, "UTF32LE"))
+        return RIN_ICONV_ENCODING_UTF32LE;
     return RIN_ICONV_ENCODING_INVALID;
 }
 
@@ -338,6 +348,26 @@ static uint16_t rin_iconv_read_u16(const char* input, uint32_t byte_order) {
                             : (uint16_t)((uint16_t)(first << 8u) | second);
 }
 
+static uint32_t rin_iconv_read_u32(const char* input, uint32_t byte_order) {
+    uint32_t b0 = (uint8_t)input[0];
+    uint32_t b1 = (uint8_t)input[1];
+    uint32_t b2 = (uint8_t)input[2];
+    uint32_t b3 = (uint8_t)input[3];
+    return byte_order == 1u
+        ? (b0 | (b1 << 8u) | (b2 << 16u) | (b3 << 24u))
+        : ((b0 << 24u) | (b1 << 16u) | (b2 << 8u) | b3);
+}
+
+static int rin_iconv_is_utf32_encoding(uint32_t encoding) {
+    return encoding == RIN_ICONV_ENCODING_UTF32 ||
+           encoding == RIN_ICONV_ENCODING_UTF32BE ||
+           encoding == RIN_ICONV_ENCODING_UTF32LE;
+}
+
+static int rin_iconv_is_scalar_value(uint32_t value) {
+    return value <= 0x10ffffu && !(value >= 0xd800u && value <= 0xdfffu);
+}
+
 static RinIconvDecodeStatus rin_iconv_decode(
     RinIconvDescriptor* descriptor, const char* input, size_t input_left,
     uint32_t* codepoint_out, size_t* consumed_out) {
@@ -358,6 +388,41 @@ static RinIconvDecodeStatus rin_iconv_decode(
         if (status == RIN_UNICODE_INCOMPLETE)
             return RIN_ICONV_DECODE_INCOMPLETE;
         if (status != RIN_UNICODE_OK) return RIN_ICONV_DECODE_INVALID;
+    } else if (rin_iconv_is_utf32_encoding(encoding)) {
+        uint32_t byte_order;
+        uint32_t value;
+        if (input_left < 4u) return RIN_ICONV_DECODE_INCOMPLETE;
+        if (encoding == RIN_ICONV_ENCODING_UTF32LE) {
+            byte_order = 1u;
+        } else if (encoding == RIN_ICONV_ENCODING_UTF32BE) {
+            byte_order = 2u;
+        } else if (!descriptor->input_started) {
+            /* The BOM selects the byte order; without one, UTF-32 is
+             * big-endian, matching UCS-4. */
+            if ((uint8_t)input[0] == 0x00u && (uint8_t)input[1] == 0x00u &&
+                (uint8_t)input[2] == 0xfeu && (uint8_t)input[3] == 0xffu) {
+                descriptor->input_byte_order = 2u;
+                descriptor->input_started = 1u;
+                *consumed_out = 4u;
+                return RIN_ICONV_DECODE_SKIP;
+            }
+            if ((uint8_t)input[0] == 0xffu && (uint8_t)input[1] == 0xfeu &&
+                (uint8_t)input[2] == 0x00u && (uint8_t)input[3] == 0x00u) {
+                descriptor->input_byte_order = 1u;
+                descriptor->input_started = 1u;
+                *consumed_out = 4u;
+                return RIN_ICONV_DECODE_SKIP;
+            }
+            byte_order = 2u;
+            descriptor->input_byte_order = byte_order;
+            descriptor->input_started = 1u;
+        } else {
+            byte_order = descriptor->input_byte_order;
+        }
+        value = rin_iconv_read_u32(input, byte_order);
+        if (!rin_iconv_is_scalar_value(value)) return RIN_ICONV_DECODE_INVALID;
+        codepoint = value;
+        consumed = 4u;
     } else {
         uint32_t byte_order;
         uint16_t first;
@@ -425,6 +490,15 @@ static int rin_iconv_encode(uint32_t encoding, uint32_t codepoint,
         if (rin_unicode_encode_utf8(bytes, 8u, codepoint, &length) !=
             RIN_UNICODE_OK)
             return 0;
+    } else if (rin_iconv_is_utf32_encoding(encoding)) {
+        uint32_t byte_order = encoding == RIN_ICONV_ENCODING_UTF32LE ? 1u : 2u;
+        if (!rin_iconv_is_scalar_value(codepoint)) return 0;
+        for (size_t index = 0u; index < 4u; ++index) {
+            unsigned int shift = byte_order == 1u
+                ? (unsigned int)(index * 8u)
+                : (unsigned int)((3u - index) * 8u);
+            bytes[length++] = (char)(uint8_t)(codepoint >> shift);
+        }
     } else {
         uint16_t units[2];
         size_t unit_count = 0u;
@@ -540,6 +614,21 @@ size_t iconv(iconv_t opaque, char** input, size_t* input_left,
                                   output, output_left, input_cursor,
                                   remaining_input, output_cursor,
                                   remaining_output);
+        if (descriptor->output_encoding == RIN_ICONV_ENCODING_UTF32 &&
+            !descriptor->output_started) {
+            if (!output_cursor || remaining_output < 4u)
+                return rin_iconv_fail(descriptor, E2BIG, input, input_left,
+                                      output, output_left, input_cursor,
+                                      remaining_input, output_cursor,
+                                      remaining_output);
+            output_cursor[0] = (char)0x00u;
+            output_cursor[1] = (char)0x00u;
+            output_cursor[2] = (char)0xfeu;
+            output_cursor[3] = (char)0xffu;
+            output_cursor += 4u;
+            remaining_output -= 4u;
+            descriptor->output_started = 1u;
+        }
         if (descriptor->output_encoding == RIN_ICONV_ENCODING_UTF16 &&
             !descriptor->output_started) {
             if (!output_cursor || remaining_output < 2u)
