@@ -580,6 +580,7 @@ static inline int _netdb_resolved_system_error_status(
 }
 
 #include "internal/netdb_database.h"
+#include "internal/rin_rfc6724.h"
 
 static inline int _netdb_parse_service_port(const char* service,
                                              int socket_type,
@@ -1084,6 +1085,92 @@ static inline struct addrinfo* _netdb_allocate_addrinfo_one(
     return ai;
 }
 
+/* Source selection for RFC 6724 destination ordering.  The default probe asks
+ * the kernel which local address it would use for the destination: a connected
+ * UDP socket is routed without sending any packet, and getsockname() reports
+ * the chosen source.  A destination with no route fails the connect and is
+ * ordered last (rule 1).  Tests may override RIN_NETDB_SOURCE_PROBE. */
+#ifndef RIN_NETDB_SOURCE_PROBE
+#define RIN_NETDB_SOURCE_PROBE _netdb_probe_source
+#endif
+
+static inline int _netdb_probe_source(int family, const uint8_t* address,
+                                      uint32_t scope_id,
+                                      uint8_t source[16]) {
+    union {
+        struct sockaddr_in6 in6;
+        struct sockaddr_in in4;
+        struct sockaddr generic;
+    } destination;
+    union {
+        struct sockaddr_in6 in6;
+        struct sockaddr_in in4;
+        struct sockaddr generic;
+    } local;
+    socklen_t length;
+    int fd;
+    int result = -1;
+
+    if (!address || !source || (family != AF_INET && family != AF_INET6))
+        return -1;
+    memset(&destination, 0, sizeof(destination));
+    memset(&local, 0, sizeof(local));
+    /* The port is irrelevant to routing; 9 (discard) keeps it well-formed. */
+    if (family == AF_INET6) {
+        destination.in6.sin6_family = AF_INET6;
+        destination.in6.sin6_port = htons(9u);
+        destination.in6.sin6_scope_id = scope_id;
+        memcpy(destination.in6.sin6_addr.s6_addr, address, 16u);
+        length = sizeof(destination.in6);
+    } else {
+        destination.in4.sin_family = AF_INET;
+        destination.in4.sin_port = htons(9u);
+        memcpy(&destination.in4.sin_addr.s_addr, address, 4u);
+        length = sizeof(destination.in4);
+    }
+    fd = socket(family, SOCK_DGRAM, IPPROTO_UDP);
+    if (fd < 0) return -1;
+    if (connect(fd, &destination.generic, length) == 0) {
+        socklen_t local_length = sizeof(local);
+        if (getsockname(fd, &local.generic, &local_length) == 0) {
+            if (local.generic.sa_family == AF_INET6) {
+                memcpy(source, local.in6.sin6_addr.s6_addr, 16u);
+                result = 0;
+            } else if (local.generic.sa_family == AF_INET) {
+                /* IPv4 sources use the IPv4-mapped form (RFC 4291). */
+                memset(source, 0, 10u);
+                source[10] = 0xffu;
+                source[11] = 0xffu;
+                memcpy(source + 12, &local.in4.sin_addr.s_addr, 4u);
+                result = 0;
+            }
+        }
+    }
+    (void)close(fd);
+    return result;
+}
+
+/* Builds one RFC 6724 candidate; IPv4 destinations are stored IPv4-mapped. */
+static inline void _netdb_rfc6724_fill(RinRfc6724Candidate* item, int family,
+                                       const uint8_t* address,
+                                       uint32_t scope_id,
+                                       uint32_t original_index) {
+    memset(item, 0, sizeof(*item));
+    if (family == AF_INET6) {
+        memcpy(item->address, address, 16u);
+    } else {
+        memset(item->address, 0, 10u);
+        item->address[10] = 0xffu;
+        item->address[11] = 0xffu;
+        memcpy(item->address + 12, address, 4u);
+    }
+    item->original_index = original_index;
+    if (RIN_NETDB_SOURCE_PROBE(family, address, scope_id, item->source) == 0) {
+        item->usable = 1;
+        item->has_source = 1;
+    }
+}
+
 /* Returns 1 for a valid IPv6 literal, 0 when the text is not an IPv6
  * literal, and -1 for a malformed or unusable zone identifier. */
 static inline int _netdb_parse_ipv6_literal(
@@ -1514,39 +1601,71 @@ static inline int getaddrinfo(const char* node, const char* service,
          * V3 sets the real count above and is never silently truncated. */
         secondary_address_count = 1u;
     }
-    for (address_index = 0u; address_index < (have_secondary ? 2u : 1u);
-         ++address_index) {
-        const uint8_t* address_set = address_index == 0u
-            ? address : secondary_address;
-        int candidate_family = address_index == 0u
-            ? result_family : secondary_family;
-        uint32_t address_count = address_index == 0u
-            ? primary_address_count : secondary_address_count;
-        uint32_t address_bytes = candidate_family == AF_INET6
-            ? RIN_RESOLVED_IPV6_ADDRESS_BYTES : RIN_RESOLVED_IPV4_ADDRESS_BYTES;
-        uint32_t address_offset;
-        if (address_count == 0u ||
-            address_count > RIN_RESOLVED_GAI_MAX_RESULTS) {
-            freeaddrinfo(ai);
-            return EAI_FAIL;
+    {
+        /* RFC 6724 destination ordering over every resolved address, across
+         * both families.  Destinations the rules do not distinguish keep the
+         * resolver order (stable sort).  Each address still expands to every
+         * socket candidate in socket order. */
+        RinRfc6724Candidate ordered[2u * RIN_RESOLVED_GAI_MAX_RESULTS];
+        struct {
+            const uint8_t* address;
+            int family;
+            uint32_t scope_id;
+        } destination[2u * RIN_RESOLVED_GAI_MAX_RESULTS];
+        size_t destination_count = 0u;
+        size_t ordinal;
+
+        for (address_index = 0u; address_index < (have_secondary ? 2u : 1u);
+             ++address_index) {
+            const uint8_t* address_set = address_index == 0u
+                ? address : secondary_address;
+            int candidate_family = address_index == 0u
+                ? result_family : secondary_family;
+            uint32_t address_count = address_index == 0u
+                ? primary_address_count : secondary_address_count;
+            uint32_t address_bytes = candidate_family == AF_INET6
+                ? RIN_RESOLVED_IPV6_ADDRESS_BYTES
+                : RIN_RESOLVED_IPV4_ADDRESS_BYTES;
+            uint32_t address_offset;
+            if (address_count == 0u ||
+                address_count > RIN_RESOLVED_GAI_MAX_RESULTS) {
+                freeaddrinfo(ai);
+                return EAI_FAIL;
+            }
+            for (address_offset = 0u; address_offset < address_count;
+                 ++address_offset) {
+                const uint8_t* candidate_address =
+                    address_set + (size_t)address_offset * address_bytes;
+                destination[destination_count].address = candidate_address;
+                destination[destination_count].family = candidate_family;
+                destination[destination_count].scope_id =
+                    candidate_family == AF_INET6 && address_index == 0u
+                        ? ipv6_scope_id : 0u;
+                _netdb_rfc6724_fill(
+                    &ordered[destination_count], candidate_family,
+                    candidate_address,
+                    destination[destination_count].scope_id,
+                    (uint32_t)destination_count);
+                ++destination_count;
+            }
         }
-        for (address_offset = 0u; address_offset < address_count;
-             ++address_offset) {
-            const uint8_t* candidate_address =
-                address_set + (size_t)address_offset * address_bytes;
+        rin_rfc6724_sort(ordered, destination_count);
+
+        for (ordinal = 0u; ordinal < destination_count; ++ordinal) {
+            size_t selected = ordered[ordinal].original_index;
             size_t socket_index;
             for (socket_index = 0u; socket_index < socket_candidate_count;
                  ++socket_index) {
                 const char* candidate_canonical =
-                    address_index == 0u && address_offset == 0u &&
-                    socket_index == 0u ? primary_canonical : NULL;
+                    ordinal == 0u && socket_index == 0u
+                        ? primary_canonical : NULL;
                 struct addrinfo* candidate = _netdb_allocate_addrinfo_one(
-                    flags, candidate_family,
+                    flags, destination[selected].family,
                     socket_candidates[socket_index].socket_type,
                     socket_candidates[socket_index].protocol,
-                    socket_candidates[socket_index].port, candidate_address,
-                    candidate_family == AF_INET6 && address_index == 0u
-                        ? ipv6_scope_id : 0u,
+                    socket_candidates[socket_index].port,
+                    destination[selected].address,
+                    destination[selected].scope_id,
                     candidate_canonical);
                 if (!candidate) {
                     freeaddrinfo(ai);
