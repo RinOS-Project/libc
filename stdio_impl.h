@@ -695,6 +695,10 @@ static inline int _rin_stdio_format_hex_float_candidate(
 
 #define _RIN_STDIO_MAX_SYSCALL_TRANSFER_BYTES 16777216u
 
+/* Hosted Windows routes the descriptor syscalls to the host C runtime's
+ * file provider; other builds keep the RinOS syscall defaults below. */
+#include "internal/stdio_win_host_backend.h"
+
 /* BATCH41: the zero-arg form was missing its default. */
 #ifndef _RIN_STDIO_SYSCALL0
 #define _RIN_STDIO_SYSCALL0(number) \
