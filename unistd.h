@@ -27,7 +27,7 @@
  * a syscall adapter or is being built freestanding. */
 #if defined(__STDC_HOSTED__) && __STDC_HOSTED__ && \
     (!defined(RIN_FREESTANDING) || !(RIN_FREESTANDING)) && \
-    (defined(__linux__) || defined(__APPLE__)) && \
+    (defined(__linux__) || defined(__APPLE__) || defined(_WIN32)) && \
     (defined(__GNUC__) || defined(__clang__)) && \
     !defined(RIN_KERNEL) && \
     !defined(RIN_UNISTD_CUSTOM_SYSCALL_HOOK)

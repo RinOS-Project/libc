@@ -24,6 +24,10 @@
 #include "../fcntl_flags.h"
 #include "../sys/syscall.h"
 
+/* Marks that this translation unit's fd syscalls are host-routed, so other
+ * frontends (unistd.h) can bind their own macros to the same providers. */
+#define _RIN_STDIO_WIN_HOST_BACKEND_ACTIVE 1
+
 /* Host C runtime entry points (MSVCRT), bound by symbol name.  The host
  * headers are not included here: they define conflicting SYS_*, O_* and
  * stdio names, and the RinOS stdio layer provides its own rename(). */
@@ -148,6 +152,14 @@ static inline intptr_t _rin_stdio_win_syscall3(uintptr_t number,
                 (const char*)a1,
                 _rin_stdio_win_open_flags((unsigned int)a2),
                 (int)(_RIN_STDIO_WIN_S_IREAD | _RIN_STDIO_WIN_S_IWRITE)));
+        case SYS_SEEK: {
+            /* Legacy word-sized seek: signed offset in, new position out. */
+            long long position = _rin_host_lseeki64(
+                (int)a1, (long long)(intptr_t)a2, (int)a3);
+            if (position < 0)
+                return -(intptr_t)_rin_stdio_win_errno(*_rin_host_errno());
+            return (intptr_t)position;
+        }
         case SYS_FCNTL:
             /* MSVCRT has no descriptor status query; reporting ENOSYS keeps
              * fdopen()/freopen() fail-closed instead of guessing a mode. */
