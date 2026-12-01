@@ -159,4 +159,12 @@
 #endif
 #endif
 
+/* The RinOS long double ABI is the x87 80-bit format on little-endian
+ * targets.  Derive that capability from the compiler's own type description
+ * so strtold() and the scanf float path use the exact binary80 parser on every
+ * build, instead of depending on each build to name the capability. */
+#if !defined(RINOS_ABI_HAS_LONG_DOUBLE) && defined(__LDBL_MANT_DIG__) &&     __LDBL_MANT_DIG__ == 64 && defined(__BYTE_ORDER__) &&     __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+#define RINOS_ABI_HAS_LONG_DOUBLE 1
+#endif
+
 #endif /* RIN_LIBC_FEATURES_H */
