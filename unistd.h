@@ -1924,9 +1924,10 @@ static inline int usleep(useconds_t usec) {
  * その他
  * ═══════════════════════════════════════════════════════════════*/
 
-#if defined(_WIN32)
+#if defined(_WIN32) && (!defined(RIN_FREESTANDING) || !(RIN_FREESTANDING))
 /* A hosted Windows build links the host CRT's isatty(); a static redefinition
- * here would conflict with the extern declaration in the host io.h. */
+ * here would conflict with the extern declaration in the host io.h. A
+ * freestanding build keeps the RinOS termios-based definition. */
 int isatty(int fd);
 #else
 static inline int isatty(int fd) {
