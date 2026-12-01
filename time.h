@@ -1435,14 +1435,16 @@ static inline int clock_settime(clockid_t clk_id,
         errno = EINVAL;
         return -1;
     }
-#if defined(RIN_FREESTANDING) && RIN_FREESTANDING
-    return _rin_time_clock_timespec_user(
-        RIN_CLOCK_TIMESPEC_USER_SETTIME, clk_id, tp);
-#else
+    /* Both builds reject an out-of-range nanosecond field before the kernel
+     * sees the request. */
     if (tp->tv_nsec < 0 || tp->tv_nsec >= 1000000000L) {
         errno = EINVAL;
         return -1;
     }
+#if defined(RIN_FREESTANDING) && RIN_FREESTANDING
+    return _rin_time_clock_timespec_user(
+        RIN_CLOCK_TIMESPEC_USER_SETTIME, clk_id, tp);
+#else
     if ((time_t)(int64_t)tp->tv_sec != tp->tv_sec) {
         errno = EOVERFLOW;
         return -1;
