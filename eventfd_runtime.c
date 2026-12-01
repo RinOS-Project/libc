@@ -30,13 +30,25 @@ int eventfd(unsigned int initial_value, int flags)
 #if defined(_RIN_USE_GNU_EVENTFD)
 int eventfd_read(int fd, eventfd_t* value)
 {
+    /* The counter is a fixed 8-byte record: a failed read keeps the errno
+     * from read(), while a short transfer is reported as EIO. */
     ssize_t transferred = read(fd, value, sizeof(*value));
-    return transferred == (ssize_t)sizeof(*value) ? 0 : -1;
+    if (transferred < 0) return -1;
+    if (transferred != (ssize_t)sizeof(*value)) {
+        errno = EIO;
+        return -1;
+    }
+    return 0;
 }
 
 int eventfd_write(int fd, eventfd_t value)
 {
     ssize_t transferred = write(fd, &value, sizeof(value));
-    return transferred == (ssize_t)sizeof(value) ? 0 : -1;
+    if (transferred < 0) return -1;
+    if (transferred != (ssize_t)sizeof(value)) {
+        errno = EIO;
+        return -1;
+    }
+    return 0;
 }
 #endif
