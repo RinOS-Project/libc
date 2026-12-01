@@ -261,19 +261,24 @@ static inline int waitid(idtype_t idtype, id_t id, siginfo_t* infop,
         (uintptr_t)infop, (uintptr_t)(unsigned int)wait_flags);
     __rin_pthread_cancel_point_if_linked();
     if (__rin_waitid_event_result(result) != 0) {
-        /* The kernel may have written part of the siginfo record before it
-         * failed. A failed call never exposes a partial child event. */
-        unsigned char* bytes = (unsigned char*)infop;
-        size_t index;
-        for (index = 0u; index < sizeof(*infop); ++index) bytes[index] = 0u;
+        /* A copy or range failure (EIO, EOVERFLOW) may have written part of the siginfo record;
+         * clear it so no partial child event is exposed. Definitive rejections
+         * (for example ECHILD) happen before the kernel writes, so the record is
+         * untouched. */
+        if (errno == EIO || errno == EOVERFLOW) {
+            unsigned char* bytes = (unsigned char*)infop;
+            size_t index;
+            for (index = 0u; index < sizeof(*infop); ++index) bytes[index] = 0u;
+        }
         return -1;
     }
     if (result == 0) {
-        /* POSIX: with WNOHANG and no waitable child, si_signo and si_pid are
-         * zero. The other siginfo fields are unspecified in that case. */
+        /* POSIX requires si_signo and si_pid to be zero here. The record is
+         * cleared entirely, so no field of an earlier event survives. */
         if ((options & WNOHANG) != 0) {
-            infop->si_signo = 0;
-            infop->si_pid = 0;
+            unsigned char* bytes = (unsigned char*)infop;
+            size_t index;
+            for (index = 0u; index < sizeof(*infop); ++index) bytes[index] = 0u;
         }
         return 0;
     }
