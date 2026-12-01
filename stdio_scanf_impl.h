@@ -861,7 +861,9 @@ static int rin_sscanf_clamp_integer_magnitude(
             *magnitude_io = 0u - magnitude;
             return 1;
         }
-        if (magnitude > (uint64_t)UINTPTR_MAX) {
+        /* A saturated accumulator is past uintptr_t even when UINT64_MAX
+         * equals UINTPTR_MAX on a 64-bit target. */
+        if (saturated || magnitude > (uint64_t)UINTPTR_MAX) {
             errno = ERANGE;
             return 0;
         }
