@@ -682,7 +682,7 @@ static int rin_wprintf_hex_float_formatted(
     return 0;
 }
 
-static unsigned int rin_wprintf_binary80_nibble(uint64_t fraction,
+static inline unsigned int rin_wprintf_binary80_nibble(uint64_t fraction,
                                                 unsigned int index) {
     if (index == 15u) return (unsigned int)((fraction & UINT64_C(7)) << 1u);
     return (unsigned int)((fraction >> (59u - index * 4u)) & 0xfu);
@@ -3257,7 +3257,8 @@ static int rin_wscanf_store_characters(const uint32_t* candidate,
         return RIN_WSCANF_MATCH;
     }
     {
-        char* output;
+        /* Set only on the non-allocating path; the store below uses it only there. */
+        char* output = NULL;
         char** allocated = NULL;
         if (spec && spec->allocate) {
             allocated = allocated_field
