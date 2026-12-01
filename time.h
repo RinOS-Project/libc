@@ -2060,6 +2060,25 @@ static inline int __rin_time_nanosleep(const struct timespec* req,
     const int entry_errno = errno;
     intptr_t result;
     __rin_pthread_cancel_point_if_linked();
+    /* Validate before any kernel entry: the request must name a valid
+     * interval, and a zero interval returns at once with no remainder. */
+    if (!req) {
+        errno = EFAULT;
+        return -1;
+    }
+    if (req->tv_sec < 0 || req->tv_nsec < 0 ||
+        req->tv_nsec >= 1000000000L) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (req->tv_sec == 0 && req->tv_nsec == 0) {
+        if (rem) {
+            rem->tv_sec = 0;
+            rem->tv_nsec = 0;
+        }
+        errno = entry_errno;
+        return 0;
+    }
     result = __rin_time_sleep_userptr_call(
         RIN_CLOCK_ID_MONOTONIC, 0, req, rem);
     __rin_pthread_cancel_point_if_linked();
