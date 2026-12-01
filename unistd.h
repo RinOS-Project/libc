@@ -1924,6 +1924,11 @@ static inline int usleep(useconds_t usec) {
  * その他
  * ═══════════════════════════════════════════════════════════════*/
 
+#if defined(_WIN32)
+/* A hosted Windows build links the host CRT's isatty(); a static redefinition
+ * here would conflict with the extern declaration in the host io.h. */
+int isatty(int fd);
+#else
 static inline int isatty(int fd) {
     struct termios settings;
     int saved_errno = errno;
@@ -1931,6 +1936,7 @@ static inline int isatty(int fd) {
     errno = saved_errno;
     return 1;
 }
+#endif
 
 /* XSI lockf interface over the process-owned fcntl record-lock ABI. */
 #ifndef F_ULOCK

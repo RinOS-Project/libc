@@ -207,6 +207,8 @@ static inline int getitimer(int which, struct itimerval* value) {
     }
 #if defined(RIN_TIME_GETITIMER_DEFAULT_HOOK) && \
     (!defined(RIN_FREESTANDING) || !(RIN_FREESTANDING))
+    (void)error;
+    (void)result;
     errno = ENOSYS;
     return -1;
 #elif defined(RIN_TIME_GETITIMER_DEFAULT_HOOK)

@@ -363,10 +363,16 @@ __attribute__((noreturn)) static inline void exit(int status) {
     rin_exit(status);
 }
 
+#if defined(_WIN32)
+/* Hosted Windows: the host CRT owns _Exit(); a static body here would clash
+ * with the extern declaration in the host process.h. */
+__attribute__((noreturn)) void _Exit(int status);
+#else
 __attribute__((noreturn)) static inline void _Exit(int status) {
     _RIN_STDLIB_SYSCALL1(SYS_EXIT, (uintptr_t)(intptr_t)status);
     for(;;) {} /* Never returns */
 }
+#endif
 #endif /* !_MSVCRT_COMPAT */
 
 #ifndef _MSVCRT_COMPAT
