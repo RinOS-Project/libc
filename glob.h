@@ -371,7 +371,7 @@ static inline int _rin_glob_class_match(const char** pattern,
     if (value_bytes && value_length != 0u) {
         const char* after_value;
         char encoded_value[5];
-        wchar_t decoded_value;
+        wchar_t decoded_value = 0;
         if (_rin_glob_decode_character(value_bytes, &after_value,
                                        encoded_value, &decoded_value) == 0 &&
             after_value == value_bytes + value_length) {
