@@ -212,17 +212,45 @@ static RinIconvDescriptor* rin_iconv_lookup_locked(uintptr_t token,
     return descriptor;
 }
 
+/* pins packs the generation tag of the descriptor's token (high byte) with the
+ * live pin count (low 24 bits) in one word. A pin is released only against the
+ * generation it was taken from, so an unpin that is delivered after the slot
+ * was closed and reused cannot decrement the new generation's count. */
+#define RIN_ICONV_PIN_COUNT_MASK 0x00ffffffu
+#define RIN_ICONV_PIN_GENERATION_MASK 0xff000000u
+
+static uint32_t rin_iconv_pin_generation_tag(uintptr_t token) {
+    return (uint32_t)((token >> RIN_ICONV_SLOT_INDEX_BITS) & 0xffu) << 24u;
+}
+
+/* Returns 1 when a pin belonging to generation `tag` was released. */
+static int rin_iconv_unpin_generation(RinIconvDescriptor* descriptor,
+                                      uint32_t tag) {
+    uint32_t state = __atomic_load_n(&descriptor->pins, __ATOMIC_RELAXED);
+    for (;;) {
+        if ((state & RIN_ICONV_PIN_GENERATION_MASK) != tag ||
+            (state & RIN_ICONV_PIN_COUNT_MASK) == 0u)
+            return 0;
+        if (__atomic_compare_exchange_n(&descriptor->pins, &state, state - 1u,
+                                        0, __ATOMIC_RELEASE,
+                                        __ATOMIC_RELAXED))
+            return 1;
+    }
+}
+
 static RinIconvDescriptor* rin_iconv_pin(iconv_t opaque) {
     uintptr_t token = (uintptr_t)opaque;
     RinIconvDescriptor* descriptor;
     rin_iconv_table_lock();
     descriptor = rin_iconv_lookup_locked(token, 0);
-    if (!descriptor || descriptor->pins == UINT32_MAX) {
+    if (!descriptor ||
+        (__atomic_load_n(&descriptor->pins, __ATOMIC_RELAXED) &
+         RIN_ICONV_PIN_COUNT_MASK) == RIN_ICONV_PIN_COUNT_MASK) {
         rin_iconv_table_unlock();
         errno = descriptor ? EOVERFLOW : EBADF;
         return NULL;
     }
-    ++descriptor->pins;
+    __atomic_add_fetch(&descriptor->pins, 1u, __ATOMIC_ACQUIRE);
     rin_iconv_table_unlock();
     return descriptor;
 }
@@ -230,13 +258,14 @@ static RinIconvDescriptor* rin_iconv_pin(iconv_t opaque) {
 static void rin_iconv_unpin(RinIconvDescriptor* descriptor) {
     int wake_close = 0;
     rin_iconv_table_lock();
-    if (descriptor->pins != 0u) {
-        --descriptor->pins;
-        if (descriptor->closing && descriptor->pins == 0u) {
-            __atomic_add_fetch(&g_iconv_table_wait_sequence, 1u,
-                               __ATOMIC_RELEASE);
-            wake_close = 1;
-        }
+    if (rin_iconv_unpin_generation(
+            descriptor, rin_iconv_pin_generation_tag(descriptor->token)) &&
+        descriptor->closing &&
+        (__atomic_load_n(&descriptor->pins, __ATOMIC_RELAXED) &
+         RIN_ICONV_PIN_COUNT_MASK) == 0u) {
+        __atomic_add_fetch(&g_iconv_table_wait_sequence, 1u,
+                           __ATOMIC_RELEASE);
+        wake_close = 1;
     }
     rin_iconv_table_unlock();
     if (wake_close)
@@ -284,7 +313,9 @@ iconv_t iconv_open(const char* tocode, const char* fromcode) {
             descriptor->input_byte_order = 0u;
             descriptor->input_started = 0u;
             descriptor->output_started = 0u;
-            descriptor->pins = 0u;
+            __atomic_store_n(&descriptor->pins,
+                             rin_iconv_pin_generation_tag(descriptor->token),
+                             __ATOMIC_RELEASE);
             descriptor->descriptor_lock = 0u;
             descriptor->closing = 0u;
             descriptor->used = 1u;
@@ -843,9 +874,15 @@ int iconv_close(iconv_t opaque) {
     }
     descriptor->closing = 1u;
     for (;;) {
-        if (descriptor->pins == 0u) {
+        if ((__atomic_load_n(&descriptor->pins, __ATOMIC_RELAXED) &
+             RIN_ICONV_PIN_COUNT_MASK) == 0u) {
             descriptor->used = 0u;
             descriptor->closing = 0u;
+            /* Keep the generation tag of the closed token in pins, so a late
+             * pin or unpin for this generation is recognisably stale. */
+            __atomic_store_n(&descriptor->pins,
+                             rin_iconv_pin_generation_tag(descriptor->token),
+                             __ATOMIC_RELEASE);
             descriptor->token = 0u;
             descriptor->input_encoding = RIN_ICONV_ENCODING_INVALID;
             descriptor->output_encoding = RIN_ICONV_ENCODING_INVALID;
