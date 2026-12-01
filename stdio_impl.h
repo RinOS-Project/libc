@@ -5614,7 +5614,7 @@ _STDIO_PRINTF_FN int vsnprintf(char* buf, size_t size, const char* fmt, va_list 
                         goto format_error;
                     }
                     encoded_length = wcrtomb(
-                        encoded, (wchar_t)RIN_FMT_U(wint_t, wint_t, value_index),
+                        encoded, (wchar_t)RIN_FMT_U(int, wint_t, value_index),
                         &conversion_state);
                     if (encoded_length == (size_t)-1)
                         goto format_error;
@@ -5662,7 +5662,7 @@ _STDIO_PRINTF_FN int vsnprintf(char* buf, size_t size, const char* fmt, va_list 
                     goto format_error;
                 }
                 encoded_length = wcrtomb(
-                    encoded, (wchar_t)RIN_FMT_U(wint_t, wint_t, value_index), &conversion_state);
+                    encoded, (wchar_t)RIN_FMT_U(int, wint_t, value_index), &conversion_state);
                 if (encoded_length == (size_t)-1)
                     goto format_error;
                 if (!left_align) {
