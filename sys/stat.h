@@ -715,6 +715,11 @@ static inline int rin_fstatat_beneath(int dirfd, const char* pathname,
         errno = EFAULT;
         return -1;
     }
+    /* POSIX: an empty pathname names no file. */
+    if (pathname[0] == '\0') {
+        errno = ENOENT;
+        return -1;
+    }
     if ((flags & ~AT_SYMLINK_NOFOLLOW) != 0) {
         errno = EINVAL;
         return -1;

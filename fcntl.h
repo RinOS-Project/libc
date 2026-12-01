@@ -462,6 +462,11 @@ static inline int rin_openat_beneath(int dirfd, const char* pathname, int flags,
         errno = EFAULT;
         return -1;
     }
+    /* POSIX: an empty pathname names no file. Reject it before the kernel. */
+    if (pathname[0] == '\0') {
+        errno = ENOENT;
+        return -1;
+    }
     result = _RIN_FCNTL_SYSCALL4(
         SYS_OPENAT_BENEATH, (uintptr_t)dirfd, (uintptr_t)pathname,
         (uintptr_t)flags, (uintptr_t)mode);
@@ -1011,6 +1016,10 @@ static inline int rin_mkdirat_beneath(int dirfd, const char* pathname,
 
     if (!pathname) {
         errno = EFAULT;
+        return -1;
+    }
+    if (pathname[0] == '\0') {
+        errno = ENOENT;
         return -1;
     }
     result = _RIN_FCNTL_SYSCALL3(
