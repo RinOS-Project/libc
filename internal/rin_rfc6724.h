@@ -45,6 +45,19 @@ static const RinRfc6724PolicyEntry rin_rfc6724_policy[] = {
     { {0x3f,0xfe}, 16, 1, 12 }                             /* 3ffe::/16 */
 };
 
+/* A policy table is the RFC 6724 section 2.1 table or a configured override
+ * (for example one loaded from gai.conf-style settings). Lookup always
+ * selects the longest matching prefix, so entry order does not matter. */
+typedef struct RinRfc6724Policy {
+    const RinRfc6724PolicyEntry* entries;
+    size_t count;
+} RinRfc6724Policy;
+
+static const RinRfc6724Policy rin_rfc6724_default_policy = {
+    rin_rfc6724_policy,
+    sizeof(rin_rfc6724_policy) / sizeof(rin_rfc6724_policy[0])
+};
+
 static inline int rin_rfc6724_prefix_match(const uint8_t* a, const uint8_t* b,
                                            unsigned int bits)
 {
@@ -105,15 +118,14 @@ static inline int rin_rfc6724_scope(const uint8_t* address)
     return 14;
 }
 
-static inline const RinRfc6724PolicyEntry* rin_rfc6724_policy_entry(
-    const uint8_t* address)
+static inline const RinRfc6724PolicyEntry* rin_rfc6724_policy_entry_in(
+    const RinRfc6724Policy* policy, const uint8_t* address)
 {
     const RinRfc6724PolicyEntry* best = NULL;
     size_t index;
-    for (index = 0u;
-         index < sizeof(rin_rfc6724_policy) / sizeof(rin_rfc6724_policy[0]);
-         ++index) {
-        const RinRfc6724PolicyEntry* entry = &rin_rfc6724_policy[index];
+    if (policy == NULL || policy->entries == NULL) return NULL;
+    for (index = 0u; index < policy->count; ++index) {
+        const RinRfc6724PolicyEntry* entry = &policy->entries[index];
         if (!rin_rfc6724_prefix_match(address, entry->prefix,
                                       entry->prefix_length))
             continue;
@@ -123,22 +135,43 @@ static inline const RinRfc6724PolicyEntry* rin_rfc6724_policy_entry(
     return best;
 }
 
+static inline const RinRfc6724PolicyEntry* rin_rfc6724_policy_entry(
+    const uint8_t* address)
+{
+    return rin_rfc6724_policy_entry_in(&rin_rfc6724_default_policy, address);
+}
+
+static inline int rin_rfc6724_precedence_in(const RinRfc6724Policy* policy,
+                                            const uint8_t* address)
+{
+    const RinRfc6724PolicyEntry* entry =
+        rin_rfc6724_policy_entry_in(policy, address);
+    return entry ? entry->precedence : 0;
+}
+
 static inline int rin_rfc6724_precedence(const uint8_t* address)
 {
-    const RinRfc6724PolicyEntry* entry = rin_rfc6724_policy_entry(address);
-    return entry ? entry->precedence : 0;
+    return rin_rfc6724_precedence_in(&rin_rfc6724_default_policy, address);
+}
+
+static inline int rin_rfc6724_label_in(const RinRfc6724Policy* policy,
+                                       const uint8_t* address)
+{
+    const RinRfc6724PolicyEntry* entry =
+        rin_rfc6724_policy_entry_in(policy, address);
+    return entry ? entry->label : 0;
 }
 
 static inline int rin_rfc6724_label(const uint8_t* address)
 {
-    const RinRfc6724PolicyEntry* entry = rin_rfc6724_policy_entry(address);
-    return entry ? entry->label : 0;
+    return rin_rfc6724_label_in(&rin_rfc6724_default_policy, address);
 }
 
 /* Negative when `a` is preferred over `b`, positive when `b` is preferred,
  * zero when the RFC 6724 rules do not distinguish them. */
-static inline int rin_rfc6724_compare(const RinRfc6724Candidate* a,
-                                      const RinRfc6724Candidate* b)
+static inline int rin_rfc6724_compare_in(const RinRfc6724Policy* policy,
+                                         const RinRfc6724Candidate* a,
+                                         const RinRfc6724Candidate* b)
 {
     int a_scope;
     int b_scope;
@@ -167,12 +200,14 @@ static inline int rin_rfc6724_compare(const RinRfc6724Candidate* a,
     if (a->source_deprecated != b->source_deprecated)
         return a->source_deprecated ? 1 : -1;
     /* Rule 5: prefer matching labels. */
-    a_label_match = rin_rfc6724_label(a->source) == rin_rfc6724_label(a->address);
-    b_label_match = rin_rfc6724_label(b->source) == rin_rfc6724_label(b->address);
+    a_label_match = rin_rfc6724_label_in(policy, a->source) ==
+                    rin_rfc6724_label_in(policy, a->address);
+    b_label_match = rin_rfc6724_label_in(policy, b->source) ==
+                    rin_rfc6724_label_in(policy, b->address);
     if (a_label_match != b_label_match) return a_label_match ? -1 : 1;
     /* Rule 6: prefer higher precedence. */
-    a_prec = rin_rfc6724_precedence(a->address);
-    b_prec = rin_rfc6724_precedence(b->address);
+    a_prec = rin_rfc6724_precedence_in(policy, a->address);
+    b_prec = rin_rfc6724_precedence_in(policy, b->address);
     if (a_prec != b_prec) return a_prec > b_prec ? -1 : 1;
     /* Rule 8: prefer smaller scope. */
     if (a_scope != b_scope) return a_scope < b_scope ? -1 : 1;
@@ -183,9 +218,17 @@ static inline int rin_rfc6724_compare(const RinRfc6724Candidate* a,
     return 0;
 }
 
+static inline int rin_rfc6724_compare(const RinRfc6724Candidate* a,
+                                      const RinRfc6724Candidate* b)
+{
+    return rin_rfc6724_compare_in(&rin_rfc6724_default_policy, a, b);
+}
+
 /* Stable insertion sort; the original index breaks ties so that the
  * resolver order is kept whenever the rules do not decide. */
-static inline void rin_rfc6724_sort(RinRfc6724Candidate* items, size_t count)
+static inline void rin_rfc6724_sort_in(const RinRfc6724Policy* policy,
+                                       RinRfc6724Candidate* items,
+                                       size_t count)
 {
     size_t index;
     for (index = 1u; index < count; ++index) {
@@ -193,7 +236,7 @@ static inline void rin_rfc6724_sort(RinRfc6724Candidate* items, size_t count)
         size_t position = index;
         while (position > 0u) {
             RinRfc6724Candidate* prior = &items[position - 1u];
-            int order = rin_rfc6724_compare(&current, prior);
+            int order = rin_rfc6724_compare_in(policy, &current, prior);
             if (order > 0 ||
                 (order == 0 && current.original_index >= prior->original_index))
                 break;
@@ -202,6 +245,11 @@ static inline void rin_rfc6724_sort(RinRfc6724Candidate* items, size_t count)
         }
         items[position] = current;
     }
+}
+
+static inline void rin_rfc6724_sort(RinRfc6724Candidate* items, size_t count)
+{
+    rin_rfc6724_sort_in(&rin_rfc6724_default_policy, items, count);
 }
 
 #endif /* RIN_INTERNAL_RFC6724_H */
