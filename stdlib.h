@@ -1256,6 +1256,8 @@ static inline int posix_memalign(void** memptr, size_t alignment, size_t size) {
 /* POSIX string duplication.  A standalone freestanding stdlib.h keeps the
  * inline fallback; userspace and mixed string.h/stdlib.h includes share the
  * external declaration from the string API/runtime owner. */
+/* string.h owns the external strdup/strndup declaration decision. */
+#include "string.h"
 #if (defined(RIN_USERSPACE) && !defined(_MSVCRT_COMPAT)) || \
     defined(RIN_STRING_DUP_EXTERNAL_DECLARED) || \
     defined(RIN_STRING_RUNTIME_IMPLEMENTATION)
@@ -1297,6 +1299,7 @@ static inline char* strdup(const char* string) {
 #endif
 #endif /* _RIN_STRDUP_RIN_DEFINITION */
 
+#ifdef _RIN_STRDUP_RIN_DEFINITION
 static inline char* strndup(const char* string, size_t size) {
     size_t length = 0u;
     char* copy;
@@ -1316,6 +1319,7 @@ static inline char* strndup(const char* string, size_t size) {
     copy[length] = '\0';
     return copy;
 }
+#endif /* _RIN_STRDUP_RIN_DEFINITION (strndup) */
 #define RIN_STRING_DUP_INLINE_AVAILABLE 1
 #endif
 

@@ -6,7 +6,8 @@
 
 #if defined(__STDC_HOSTED__) && __STDC_HOSTED__ && \
     (!defined(RIN_FREESTANDING) || !(RIN_FREESTANDING)) && \
-    defined(__linux__) && (defined(__GNUC__) || defined(__clang__)) && \
+    (defined(__linux__) || defined(_WIN32)) && \
+    (defined(__GNUC__) || defined(__clang__)) && \
     !defined(_RIN_FCNTL_SYSCALL2) && \
     !defined(_RIN_FCNTL_SYSCALL3) && \
     !defined(_RIN_FCNTL_SYSCALL4) && \

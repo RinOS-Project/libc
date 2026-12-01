@@ -22,6 +22,18 @@
 #include "../stdarg.h"
 #include "../errno.h"
 #include "../fcntl.h"
+/* Linux-compatible F_OWNER_* selectors and struct f_owner_ex.  RinOS
+ * fcntl.h provides them in the target build; a hosted Windows build
+ * delegates fcntl.h to the host, which does not declare them. */
+#ifndef F_OWNER_TID
+struct f_owner_ex {
+    int type;   /* F_OWNER_TID, F_OWNER_PID, F_OWNER_PGRP */
+    pid_t pid;  /* process or thread ID */
+};
+#define F_OWNER_TID  0
+#define F_OWNER_PID  1
+#define F_OWNER_PGRP 2
+#endif
 #include "syscall.h"
 #include <rin/tty/abi.h>
 

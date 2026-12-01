@@ -5877,6 +5877,9 @@ _RIN_STDIO_API void perror(const char* s) {
 }
 
 /* remove - ファイル削除 */
+#if !(defined(_WIN32) && defined(__STDC_HOSTED__) && __STDC_HOSTED__ && \
+    (!defined(RIN_FREESTANDING) || !(RIN_FREESTANDING)) && \
+    !defined(RIN_KERNEL))  /* hosted Windows: host CRT provides remove() */
 _RIN_STDIO_API int remove(const char* pathname) {
     intptr_t result = _rin_stdio_syscall_result(
         _RIN_STDIO_SYSCALL1(SYS_UNLINK, (uintptr_t)pathname));
@@ -5891,8 +5894,12 @@ _RIN_STDIO_API int remove(const char* pathname) {
     }
     return 0;
 }
+#endif /* hosted Windows host-owned remove */
 
 /* rename - ファイル名変更 */
+#if !(defined(_WIN32) && defined(__STDC_HOSTED__) && __STDC_HOSTED__ && \
+    (!defined(RIN_FREESTANDING) || !(RIN_FREESTANDING)) && \
+    !defined(RIN_KERNEL))  /* hosted Windows: host CRT provides rename() */
 _RIN_STDIO_API int rename(const char* oldpath, const char* newpath) {
     intptr_t result = _rin_stdio_syscall_result(
         _RIN_STDIO_SYSCALL2(SYS_RENAME, (uintptr_t)oldpath,
@@ -5904,19 +5911,28 @@ _RIN_STDIO_API int rename(const char* oldpath, const char* newpath) {
     }
     return 0;
 }
+#endif /* hosted Windows host-owned rename */
 
 /* tmpfile - 一時ファイルを開く */
 /* renameat is declared by stdio.h for RinOS user processes. Keep the
  * descriptor-relative operation backed by the native path-at syscall. */
+#if !(defined(_WIN32) && defined(__STDC_HOSTED__) && __STDC_HOSTED__ && \
+    (!defined(RIN_FREESTANDING) || !(RIN_FREESTANDING)) && \
+    !defined(RIN_KERNEL))  /* hosted Windows: host CRT owns the path-at names */
 _RIN_STDIO_API int renameat(int olddirfd, const char* oldpath, int newdirfd,
                             const char* newpath) {
     return rin_renameat_inline(olddirfd, oldpath, newdirfd, newpath);
 }
+#endif /* hosted Windows host-owned renameat */
 
+#if !(defined(_WIN32) && defined(__STDC_HOSTED__) && __STDC_HOSTED__ && \
+    (!defined(RIN_FREESTANDING) || !(RIN_FREESTANDING)) && \
+    !defined(RIN_KERNEL))  /* hosted Windows: host CRT owns the path-at names */
 _RIN_STDIO_API int renameat2(int olddirfd, const char* oldpath, int newdirfd,
                              const char* newpath, unsigned int flags) {
     return rin_renameat2_inline(olddirfd, oldpath, newdirfd, newpath, flags);
 }
+#endif /* hosted Windows host-owned renameat2 */
 
 /* ctermid - 制御端末名 */
 _RIN_STDIO_API char* ctermid(char* s) {
