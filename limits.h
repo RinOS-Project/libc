@@ -157,11 +157,10 @@
 #define SSIZE_MAX   LONG_MAX
 #endif
 
-/* Other */
-#if defined(RIN_FREESTANDING) || !defined(__STDC_HOSTED__) || !__STDC_HOSTED__
+/* Other: MB_LEN_MAX is required by ISO C in hosted and freestanding builds
+ * alike; the stdio conversion code relies on it on every host. */
 #ifndef MB_LEN_MAX
 #define MB_LEN_MAX  4
-#endif
 #endif
 
 #ifndef PATH_MAX

@@ -21,6 +21,11 @@ static inline int _rin_system_owner(const char* command) {
 #else
 
 #include "../limits.h"
+/* system() is a POSIX command-processor owner: it needs the signal
+ * disposition and mask names regardless of the caller's ISO/POSIX mode. */
+#ifndef _RIN_SIGNAL_RUNTIME_IMPLEMENTATION
+#define _RIN_SIGNAL_RUNTIME_IMPLEMENTATION 1
+#endif
 #include "../signal.h"
 #include "../pthread.h"
 #include "../sys/wait.h"
