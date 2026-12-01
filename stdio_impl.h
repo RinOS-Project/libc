@@ -5078,7 +5078,8 @@ _STDIO_PRINTF_FN int vsnprintf(char* buf, size_t size, const char* fmt, va_list 
                 char stack_ftmp[4096];
                 size_t integer_capacity = 309u;
                 size_t fcapacity;
-#if !defined(__RINOS__) && defined(__LDBL_MAX_10_EXP__)
+#if defined(__LDBL_MAX_10_EXP__) && (!defined(__RINOS__) || defined(RINOS_ABI_HAS_LONG_DOUBLE))
+                /* Sized by the long double ABI, not the OS: __RINOS__ is defined in every build. */
                 if (is_longdouble)
                     integer_capacity =
                         (size_t)__LDBL_MAX_10_EXP__ + 1u;
@@ -5144,7 +5145,8 @@ _STDIO_PRINTF_FN int vsnprintf(char* buf, size_t size, const char* fmt, va_list 
 #if defined(__DBL_MANT_DIG__)
                             mantissa_bits = (unsigned int)__DBL_MANT_DIG__;
 #endif
-#if !defined(__RINOS__) && defined(__LDBL_MANT_DIG__)
+#if defined(__LDBL_MANT_DIG__) && (!defined(__RINOS__) || defined(RINOS_ABI_HAS_LONG_DOUBLE))
+                            /* __RINOS__ is defined in every build, so the test is the long double ABI, not the OS. */
                             if (is_longdouble)
                                 mantissa_bits = (unsigned int)__LDBL_MANT_DIG__;
 #endif
