@@ -8,6 +8,8 @@
 #include "stdlib.h"
 #include "string.h"
 #include "../libunicode/rin_unicode.h"
+#include "iconv_japanese_tables.h"
+#include "iconv_cp932_table.h"
 #if defined(RIN_ICONV_RUNTIME_TESTING)
 extern int rin_iconv_runtime_test_wait(volatile uint32_t* address,
                                       uint32_t expected);
@@ -43,7 +45,10 @@ typedef enum {
     RIN_ICONV_ENCODING_UTF16LE,
     RIN_ICONV_ENCODING_UTF32,
     RIN_ICONV_ENCODING_UTF32BE,
-    RIN_ICONV_ENCODING_UTF32LE
+    RIN_ICONV_ENCODING_UTF32LE,
+    RIN_ICONV_ENCODING_SHIFT_JIS,
+    RIN_ICONV_ENCODING_CP932,
+    RIN_ICONV_ENCODING_EUC_JP
 } RinIconvEncoding;
 
 typedef struct RinIconvDescriptor {
@@ -169,6 +174,15 @@ static RinIconvEncoding rin_iconv_encoding_from_name(const char* name) {
         return RIN_ICONV_ENCODING_UTF32BE;
     if (rin_iconv_name_equals(normalized, "UTF32LE"))
         return RIN_ICONV_ENCODING_UTF32LE;
+    if (rin_iconv_name_equals(normalized, "SHIFTJIS") ||
+        rin_iconv_name_equals(normalized, "SJIS"))
+        return RIN_ICONV_ENCODING_SHIFT_JIS;
+    if (rin_iconv_name_equals(normalized, "CP932") ||
+        rin_iconv_name_equals(normalized, "WINDOWS31J"))
+        return RIN_ICONV_ENCODING_CP932;
+    if (rin_iconv_name_equals(normalized, "EUCJP") ||
+        rin_iconv_name_equals(normalized, "XEUCJP"))
+        return RIN_ICONV_ENCODING_EUC_JP;
     return RIN_ICONV_ENCODING_INVALID;
 }
 
@@ -368,6 +382,152 @@ static int rin_iconv_is_scalar_value(uint32_t value) {
     return value <= 0x10ffffu && !(value >= 0xd800u && value <= 0xdfffu);
 }
 
+static int rin_iconv_is_japanese_encoding(uint32_t encoding) {
+    return encoding == RIN_ICONV_ENCODING_SHIFT_JIS ||
+           encoding == RIN_ICONV_ENCODING_CP932 ||
+           encoding == RIN_ICONV_ENCODING_EUC_JP;
+}
+
+/* Shift_JIS and CP932 double-byte cells: lead 81-9F or E0-FC, trail 40-7E or
+ * 80-FC. The generated tables are dense in exactly this order. */
+static int rin_iconv_sjis_cell_index(uint32_t lead, uint32_t trail,
+                                     uint32_t* index_out) {
+    uint32_t lead_index;
+    uint32_t trail_index;
+    if (lead >= 0x81u && lead <= 0x9fu) {
+        lead_index = lead - 0x81u;
+    } else if (lead >= 0xe0u && lead <= 0xfcu) {
+        lead_index = 31u + (lead - 0xe0u);
+    } else {
+        return 0;
+    }
+    if (trail >= 0x40u && trail <= 0x7eu) {
+        trail_index = trail - 0x40u;
+    } else if (trail >= 0x80u && trail <= 0xfcu) {
+        trail_index = 63u + (trail - 0x80u);
+    } else {
+        return 0;
+    }
+    *index_out = lead_index * RIN_ICONV_JIS_TRAIL_COUNT + trail_index;
+    return 1;
+}
+
+static RinIconvDecodeStatus rin_iconv_decode_japanese(
+    uint32_t encoding, const char* input, size_t input_left,
+    uint32_t* codepoint_out, size_t* consumed_out) {
+    uint32_t lead = (uint8_t)input[0];
+    uint32_t index = 0u;
+    uint32_t value;
+    if (lead < 0x80u) {
+        *codepoint_out = lead;
+        *consumed_out = 1u;
+        return RIN_ICONV_DECODE_SCALAR;
+    }
+    if (encoding == RIN_ICONV_ENCODING_EUC_JP) {
+        size_t prefix = 0u;
+        uint32_t row;
+        uint32_t cell;
+        if (lead == 0x8eu) {
+            uint32_t kana;
+            if (input_left < 2u) return RIN_ICONV_DECODE_INCOMPLETE;
+            kana = (uint8_t)input[1];
+            if (kana < 0xa1u || kana > 0xdfu) return RIN_ICONV_DECODE_INVALID;
+            *codepoint_out = 0xff61u + (kana - 0xa1u);
+            *consumed_out = 2u;
+            return RIN_ICONV_DECODE_SCALAR;
+        }
+        if (lead == 0x8fu) {
+            prefix = 1u;
+        } else if (lead < 0xa1u || lead > 0xfeu) {
+            return RIN_ICONV_DECODE_INVALID;
+        }
+        if (input_left < prefix + 2u) return RIN_ICONV_DECODE_INCOMPLETE;
+        row = (uint8_t)input[prefix];
+        cell = (uint8_t)input[prefix + 1u];
+        if (row < 0xa1u || row > 0xfeu || cell < 0xa1u || cell > 0xfeu)
+            return RIN_ICONV_DECODE_INVALID;
+        index = (row - 0xa1u) * 94u + (cell - 0xa1u);
+        value = prefix ? g_rin_iconv_euc_jp_plane2[index]
+                       : g_rin_iconv_euc_jp_plane1[index];
+        if (value == 0u) return RIN_ICONV_DECODE_INVALID;
+        *codepoint_out = value;
+        *consumed_out = prefix + 2u;
+        return RIN_ICONV_DECODE_SCALAR;
+    }
+    if (lead >= 0xa1u && lead <= 0xdfu) {
+        *codepoint_out = 0xff61u + (lead - 0xa1u);
+        *consumed_out = 1u;
+        return RIN_ICONV_DECODE_SCALAR;
+    }
+    if (!((lead >= 0x81u && lead <= 0x9fu) || (lead >= 0xe0u && lead <= 0xfcu)))
+        return RIN_ICONV_DECODE_INVALID;
+    if (input_left < 2u) return RIN_ICONV_DECODE_INCOMPLETE;
+    if (!rin_iconv_sjis_cell_index(lead, (uint8_t)input[1], &index))
+        return RIN_ICONV_DECODE_INVALID;
+    value = encoding == RIN_ICONV_ENCODING_CP932
+        ? g_rin_iconv_cp932_pairs[index]
+        : g_rin_iconv_shift_jis_pairs[index];
+    if (value == 0u) return RIN_ICONV_DECODE_INVALID;
+    *codepoint_out = value;
+    *consumed_out = 2u;
+    return RIN_ICONV_DECODE_SCALAR;
+}
+
+/* Entries pack (scalar << 32) | (byte_count << 24) | bytes, sorted by scalar. */
+static int rin_iconv_find_japanese_entry(const uint64_t* entries, size_t count,
+                                         uint32_t codepoint,
+                                         uint64_t* entry_out) {
+    size_t low = 0u;
+    size_t high = count;
+    while (low < high) {
+        size_t middle = low + (high - low) / 2u;
+        if ((uint32_t)(entries[middle] >> 32) < codepoint)
+            low = middle + 1u;
+        else
+            high = middle;
+    }
+    if (low == count || (uint32_t)(entries[low] >> 32) != codepoint)
+        return 0;
+    *entry_out = entries[low];
+    return 1;
+}
+
+static int rin_iconv_encode_japanese(uint32_t encoding, uint32_t codepoint,
+                                     char bytes[8], size_t* length_out) {
+    uint64_t entry = 0u;
+    uint64_t packed;
+    size_t length;
+    int found;
+    if (codepoint < 0x80u) {
+        bytes[0] = (char)codepoint;
+        *length_out = 1u;
+        return 1;
+    }
+    if (encoding != RIN_ICONV_ENCODING_EUC_JP &&
+        codepoint >= 0xff61u && codepoint <= 0xff9fu) {
+        bytes[0] = (char)(uint8_t)(0xa1u + (codepoint - 0xff61u));
+        *length_out = 1u;
+        return 1;
+    }
+    if (encoding == RIN_ICONV_ENCODING_EUC_JP) {
+        found = rin_iconv_find_japanese_entry(g_rin_iconv_euc_jp_encode,
+            RIN_ICONV_EUC_JP_ENCODE_COUNT, codepoint, &entry);
+    } else if (encoding == RIN_ICONV_ENCODING_CP932) {
+        found = rin_iconv_find_japanese_entry(g_rin_iconv_cp932_encode,
+            RIN_ICONV_CP932_ENCODE_COUNT, codepoint, &entry);
+    } else {
+        found = rin_iconv_find_japanese_entry(g_rin_iconv_shift_jis_encode,
+            RIN_ICONV_SHIFT_JIS_ENCODE_COUNT, codepoint, &entry);
+    }
+    if (!found) return 0;
+    length = (size_t)((entry >> 24) & 0xffu);
+    packed = entry & 0xffffffu;
+    for (size_t index = 0u; index < length; ++index)
+        bytes[index] = (char)(uint8_t)(packed >> ((length - 1u - index) * 8u));
+    *length_out = length;
+    return 1;
+}
+
 static RinIconvDecodeStatus rin_iconv_decode(
     RinIconvDescriptor* descriptor, const char* input, size_t input_left,
     uint32_t* codepoint_out, size_t* consumed_out) {
@@ -388,6 +548,10 @@ static RinIconvDecodeStatus rin_iconv_decode(
         if (status == RIN_UNICODE_INCOMPLETE)
             return RIN_ICONV_DECODE_INCOMPLETE;
         if (status != RIN_UNICODE_OK) return RIN_ICONV_DECODE_INVALID;
+    } else if (rin_iconv_is_japanese_encoding(encoding)) {
+        RinIconvDecodeStatus status = rin_iconv_decode_japanese(
+            encoding, input, input_left, &codepoint, &consumed);
+        if (status != RIN_ICONV_DECODE_SCALAR) return status;
     } else if (rin_iconv_is_utf32_encoding(encoding)) {
         uint32_t byte_order;
         uint32_t value;
@@ -489,6 +653,9 @@ static int rin_iconv_encode(uint32_t encoding, uint32_t codepoint,
     } else if (encoding == RIN_ICONV_ENCODING_UTF8) {
         if (rin_unicode_encode_utf8(bytes, 8u, codepoint, &length) !=
             RIN_UNICODE_OK)
+            return 0;
+    } else if (rin_iconv_is_japanese_encoding(encoding)) {
+        if (!rin_iconv_encode_japanese(encoding, codepoint, bytes, &length))
             return 0;
     } else if (rin_iconv_is_utf32_encoding(encoding)) {
         uint32_t byte_order = encoding == RIN_ICONV_ENCODING_UTF32LE ? 1u : 2u;
@@ -614,32 +781,31 @@ size_t iconv(iconv_t opaque, char** input, size_t* input_left,
                                   output, output_left, input_cursor,
                                   remaining_input, output_cursor,
                                   remaining_output);
-        if (descriptor->output_encoding == RIN_ICONV_ENCODING_UTF32 &&
-            !descriptor->output_started) {
-            if (!output_cursor || remaining_output < 4u)
+        /* The first output also carries a byte-order mark. The mark and the
+         * character are written together or not at all, so E2BIG leaves the
+         * caller's output untouched. */
+        if (!descriptor->output_started &&
+            (descriptor->output_encoding == RIN_ICONV_ENCODING_UTF32 ||
+             descriptor->output_encoding == RIN_ICONV_ENCODING_UTF16)) {
+            size_t bom_length =
+                descriptor->output_encoding == RIN_ICONV_ENCODING_UTF32
+                    ? 4u : 2u;
+            if (!output_cursor || remaining_output < bom_length + encoded_length)
                 return rin_iconv_fail(descriptor, E2BIG, input, input_left,
                                       output, output_left, input_cursor,
                                       remaining_input, output_cursor,
                                       remaining_output);
-            output_cursor[0] = (char)0x00u;
-            output_cursor[1] = (char)0x00u;
-            output_cursor[2] = (char)0xfeu;
-            output_cursor[3] = (char)0xffu;
-            output_cursor += 4u;
-            remaining_output -= 4u;
-            descriptor->output_started = 1u;
-        }
-        if (descriptor->output_encoding == RIN_ICONV_ENCODING_UTF16 &&
-            !descriptor->output_started) {
-            if (!output_cursor || remaining_output < 2u)
-                return rin_iconv_fail(descriptor, E2BIG, input, input_left,
-                                      output, output_left, input_cursor,
-                                      remaining_input, output_cursor,
-                                      remaining_output);
-            output_cursor[0] = (char)0xfe;
-            output_cursor[1] = (char)0xff;
-            output_cursor += 2u;
-            remaining_output -= 2u;
+            if (bom_length == 4u) {
+                output_cursor[0] = (char)0x00u;
+                output_cursor[1] = (char)0x00u;
+                output_cursor[2] = (char)0xfeu;
+                output_cursor[3] = (char)0xffu;
+            } else {
+                output_cursor[0] = (char)0xfe;
+                output_cursor[1] = (char)0xff;
+            }
+            output_cursor += bom_length;
+            remaining_output -= bom_length;
             descriptor->output_started = 1u;
         }
         if (remaining_output < encoded_length)
