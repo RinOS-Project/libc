@@ -3112,6 +3112,9 @@ static inline FILE* _rin_freopen_unlocked(const char* path, const char* mode, FI
         errno = EINVAL;
         return NULL;
     }
+    /* Validate the mode before any side effect: an invalid mode leaves the
+     * stream open and unchanged, as glibc does. */
+    if (_rin_stdio_parse_mode(mode, &flags) != 0) return NULL;
     stream_index = _rin_stdio_stream_index(stream);
     if (stream_index < 0) {
         errno = EINVAL;
@@ -3133,16 +3136,6 @@ static inline FILE* _rin_freopen_unlocked(const char* path, const char* mode, FI
     if (!memstream_handled)
         (void)rin_stdio_cookie_close(stream, &cookie_handled);
 #endif
-    if (_rin_stdio_parse_mode(mode, &flags) != 0) {
-        int saved_errno = errno;
-#if defined(RIN_USERSPACE)
-        if (!memstream_handled && !cookie_handled)
-#endif
-        (void)_RIN_STDIO_SYSCALL1(SYS_CLOSE, (uintptr_t)stream->fd);
-        _rin_freopen_discard_stream(stream);
-        errno = saved_errno;
-        return NULL;
-    }
     /* POSIX freopen() closes the old descriptor before opening the new path.
      * This also lets the replacement reuse its descriptor-table slot. */
 #if defined(RIN_USERSPACE)
