@@ -17,47 +17,8 @@
 #include "syscall.h"
 #include <rin/fs/path_at_abi.h>
 
-/* Extended attributes are a path-at ABI operation: the request record is the
- * only syscall argument, as for stat. The helpers below own the request
- * initialization and the kernel-word to errno mapping. */
-#ifndef _RIN_XATTR_PATH_AT_CALL
-#define _RIN_XATTR_PATH_AT_CALL(call) \
-    _syscall1((uintptr_t)SYS_PATH_AT, (uintptr_t)(call))
-#endif
-
-static inline void _fcntl_path_at_init(RinPathAtCallV1* call,
-                                       uint16_t operation) {
-    unsigned int index;
-    unsigned char* bytes = (unsigned char*)call;
-    for (index = 0u; index < sizeof(*call); ++index) bytes[index] = 0u;
-    call->struct_size = (uint32_t)sizeof(*call);
-    call->version = RIN_PATH_AT_CALL_VERSION;
-    call->operation = operation;
-    call->dirfd = AT_FDCWD;
-    call->secondary_dirfd = AT_FDCWD;
-}
-
-/* Returns the operation's value word, or -1 with errno set. */
-static inline intptr_t _fcntl_path_at_value(RinPathAtCallV1* call) {
-    intptr_t result = (intptr_t)_RIN_XATTR_PATH_AT_CALL(call);
-    if (result < 0) {
-        errno = result >= -4095 ? (int)-result : EIO;
-        return -1;
-    }
-    return result;
-}
-
-/* Returns 0 on success, or -1 with errno set; a non-zero success word is an
- * I/O failure for operations that return no value. */
-static inline int _fcntl_path_at_zero(RinPathAtCallV1* call) {
-    intptr_t result = _fcntl_path_at_value(call);
-    if (result < 0) return -1;
-    if (result != 0) {
-        errno = EIO;
-        return -1;
-    }
-    return 0;
-}
+/* The _fcntl_path_at_init/_value/_zero helpers are defined in fcntl.h, which
+ * this header includes. */
 
 #ifndef XATTR_CREATE
 #define XATTR_CREATE RIN_PATH_AT_XATTR_CREATE
