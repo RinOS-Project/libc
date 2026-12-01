@@ -1269,6 +1269,12 @@ static inline size_t _strdup_strlen(const char* string) {
     return length;
 }
 
+#if !defined(_RIN_STRING_HOST_OWNS)
+#define _RIN_STRDUP_RIN_DEFINITION 1
+#elif !_RIN_STRING_HOST_OWNS(strdup)
+#define _RIN_STRDUP_RIN_DEFINITION 1
+#endif
+#ifdef _RIN_STRDUP_RIN_DEFINITION
 #ifndef strdup
 static inline char* strdup(const char* string) {
     size_t length;
@@ -1289,6 +1295,7 @@ static inline char* strdup(const char* string) {
     return copy;
 }
 #endif
+#endif /* _RIN_STRDUP_RIN_DEFINITION */
 
 static inline char* strndup(const char* string, size_t size) {
     size_t length = 0u;

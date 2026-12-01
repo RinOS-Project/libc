@@ -3,6 +3,17 @@
  * 文字列・メモリ操作
  */
 
+/* Hosted Windows: the host C runtime owns the string names it declares.
+ * RinOS keeps only its own extras (memccpy, memmem, strerror_r, ...), so a
+ * translation unit that includes both never sees two definitions of one
+ * name.  Other builds keep the RinOS definitions unchanged. */
+#if defined(__STDC_HOSTED__) && __STDC_HOSTED__ &&     (!defined(RIN_FREESTANDING) || !(RIN_FREESTANDING)) &&     defined(_WIN32) && (defined(__GNUC__) || defined(__clang__)) &&     !defined(RIN_KERNEL)
+#define _RIN_STRING_HOST_OWNS(name) 1
+#include_next <string.h>
+#else
+#define _RIN_STRING_HOST_OWNS(name) 0
+#endif
+
 #ifndef _STRING_H
 #define _STRING_H
 #define __STDC_VERSION_STRING_H__ 202311L
@@ -49,18 +60,25 @@ void* memmove(void* dest, const void* src, size_t n);
 void* memset(void* s, int c, size_t n);
 int memcmp(const void* s1, const void* s2, size_t n);
 #else
+#if !_RIN_STRING_HOST_OWNS(memcpy)
 RIN_STRING_INLINE void* memcpy(void* dest, const void* src, size_t n) {
     return rin_memory_copy_fast(dest, src, n);
 }
+#endif /* _RIN_STRING_HOST_OWNS(memcpy) */
 
+#if !_RIN_STRING_HOST_OWNS(memmove)
 RIN_STRING_INLINE void* memmove(void* dest, const void* src, size_t n) {
     return rin_memory_move_fast(dest, src, n);
 }
+#endif /* _RIN_STRING_HOST_OWNS(memmove) */
 
+#if !_RIN_STRING_HOST_OWNS(memset)
 RIN_STRING_INLINE void* memset(void* s, int c, size_t n) {
     return rin_memory_set_fast(s, c, n);
 }
+#endif /* _RIN_STRING_HOST_OWNS(memset) */
 
+#if !_RIN_STRING_HOST_OWNS(memcmp)
 RIN_STRING_INLINE int memcmp(const void* s1, const void* s2, size_t n) {
     const unsigned char* p1 = (const unsigned char*)s1;
     const unsigned char* p2 = (const unsigned char*)s2;
@@ -70,8 +88,10 @@ RIN_STRING_INLINE int memcmp(const void* s1, const void* s2, size_t n) {
     }
     return 0;
 }
+#endif /* _RIN_STRING_HOST_OWNS(memcmp) */
 #endif
 
+#if !_RIN_STRING_HOST_OWNS(memchr)
 RIN_STRING_INLINE void* memchr(const void* s, int c, size_t n) {
     const unsigned char* p = (const unsigned char*)s;
     while (n--) {
@@ -80,6 +100,7 @@ RIN_STRING_INLINE void* memchr(const void* s, int c, size_t n) {
     }
     return NULL;
 }
+#endif /* _RIN_STRING_HOST_OWNS(memchr) */
 #endif /* memcpy */
 
 /* C23/POSIX copy-through-byte operation. Keep an exported declaration for
@@ -88,6 +109,7 @@ RIN_STRING_INLINE void* memchr(const void* s, int c, size_t n) {
 #ifdef RIN_STRING_IMPLEMENTATION
 void* memccpy(void* destination, const void* source, int stop_byte, size_t size);
 #else
+#if !_RIN_STRING_HOST_OWNS(memccpy)
 RIN_STRING_INLINE void* memccpy(void* destination, const void* source,
                                 int stop_byte, size_t size) {
     unsigned char* output = (unsigned char*)destination;
@@ -101,6 +123,7 @@ RIN_STRING_INLINE void* memccpy(void* destination, const void* source,
     }
     return NULL;
 }
+#endif /* _RIN_STRING_HOST_OWNS(memccpy) */
 #endif
 #endif
 
@@ -139,42 +162,55 @@ char* strchr(const char* s, int c);
 char* strrchr(const char* s, int c);
 char* strstr(const char* haystack, const char* needle);
 #else
+#if !_RIN_STRING_HOST_OWNS(strlen)
 RIN_STRING_INLINE size_t strlen(const char* s) {
     size_t len = 0;
     while (*s++) len++;
     return len;
 }
+#endif /* _RIN_STRING_HOST_OWNS(strlen) */
 
+#if !_RIN_STRING_HOST_OWNS(strcpy)
 RIN_STRING_INLINE char* strcpy(char* dest, const char* src) {
     char* d = dest;
     while ((*d++ = *src++));
     return dest;
 }
+#endif /* _RIN_STRING_HOST_OWNS(strcpy) */
 
+#if !_RIN_STRING_HOST_OWNS(strncpy)
 RIN_STRING_INLINE char* strncpy(char* dest, const char* src, size_t n) {
     char* d = dest;
     while (n && (*d++ = *src++)) n--;
     while (n--) *d++ = '\0';
     return dest;
 }
+#endif /* _RIN_STRING_HOST_OWNS(strncpy) */
 
+#if !_RIN_STRING_HOST_OWNS(strcat)
 RIN_STRING_INLINE char* strcat(char* dest, const char* src) {
     char* d = dest;
     while (*d) d++;
     while ((*d++ = *src++));
     return dest;
 }
+#endif /* _RIN_STRING_HOST_OWNS(strcat) */
 
+#if !_RIN_STRING_HOST_OWNS(strcmp)
 RIN_STRING_INLINE int strcmp(const char* s1, const char* s2) {
     while (*s1 && *s1 == *s2) { s1++; s2++; }
     return *(const unsigned char*)s1 - *(const unsigned char*)s2;
 }
+#endif /* _RIN_STRING_HOST_OWNS(strcmp) */
 
+#if !_RIN_STRING_HOST_OWNS(strncmp)
 RIN_STRING_INLINE int strncmp(const char* s1, const char* s2, size_t n) {
     while (n && *s1 && *s1 == *s2) { s1++; s2++; n--; }
     return n ? *(const unsigned char*)s1 - *(const unsigned char*)s2 : 0;
 }
+#endif /* _RIN_STRING_HOST_OWNS(strncmp) */
 
+#if !_RIN_STRING_HOST_OWNS(strchr)
 RIN_STRING_INLINE char* strchr(const char* s, int c) {
     while (*s) {
         if (*s == (char)c) return (char*)(__UINTPTR_TYPE__)s;
@@ -182,7 +218,9 @@ RIN_STRING_INLINE char* strchr(const char* s, int c) {
     }
     return (c == '\0') ? (char*)(__UINTPTR_TYPE__)s : NULL;
 }
+#endif /* _RIN_STRING_HOST_OWNS(strchr) */
 
+#if !_RIN_STRING_HOST_OWNS(strrchr)
 RIN_STRING_INLINE char* strrchr(const char* s, int c) {
     const char* last = NULL;
     while (*s) {
@@ -191,7 +229,9 @@ RIN_STRING_INLINE char* strrchr(const char* s, int c) {
     }
     return (c == '\0') ? (char*)(__UINTPTR_TYPE__)s : (char*)(__UINTPTR_TYPE__)last;
 }
+#endif /* _RIN_STRING_HOST_OWNS(strrchr) */
 
+#if !_RIN_STRING_HOST_OWNS(strstr)
 RIN_STRING_INLINE char* strstr(const char* haystack, const char* needle) {
     if (!*needle) return (char*)(__UINTPTR_TYPE__)haystack;
     for (; *haystack; haystack++) {
@@ -202,6 +242,7 @@ RIN_STRING_INLINE char* strstr(const char* haystack, const char* needle) {
     }
     return NULL;
 }
+#endif /* _RIN_STRING_HOST_OWNS(strstr) */
 #endif
 
 /* GNU end-pointer APIs used by imported POSIX tools such as dash. */
@@ -242,11 +283,13 @@ RIN_STRING_INLINE void* memmem(const void* haystack, size_t haystack_length,
 #endif
 #endif
 
+#if !_RIN_STRING_HOST_OWNS(strnlen)
 RIN_STRING_INLINE size_t strnlen(const char* s, size_t maxlen) {
     size_t len = 0;
     while (len < maxlen && s[len] != '\0') len++;
     return len;
 }
+#endif /* _RIN_STRING_HOST_OWNS(strnlen) */
 
 #if defined(__RIN_FEATURES_POSIX_2024) || \
     defined(__RIN_FEATURES_GNU) || defined(__RIN_FEATURES_DEFAULT) || \
@@ -300,6 +343,7 @@ static inline size_t strlcat(char* destination, const char* source,
 #endif
 #endif
 
+#if !_RIN_STRING_HOST_OWNS(strncat)
 RIN_STRING_INLINE char* strncat(char* dest, const char* src, size_t n) {
     char* d = dest;
     while (*d) d++;
@@ -307,7 +351,9 @@ RIN_STRING_INLINE char* strncat(char* dest, const char* src, size_t n) {
     *d = '\0';
     return dest;
 }
+#endif /* _RIN_STRING_HOST_OWNS(strncat) */
 
+#if !_RIN_STRING_HOST_OWNS(strspn)
 RIN_STRING_INLINE size_t strspn(const char* s, const char* accept) {
     size_t count = 0;
     while (*s) {
@@ -319,7 +365,9 @@ RIN_STRING_INLINE size_t strspn(const char* s, const char* accept) {
     }
     return count;
 }
+#endif /* _RIN_STRING_HOST_OWNS(strspn) */
 
+#if !_RIN_STRING_HOST_OWNS(strcspn)
 RIN_STRING_INLINE size_t strcspn(const char* s, const char* reject) {
     size_t count = 0;
     while (*s) {
@@ -329,7 +377,9 @@ RIN_STRING_INLINE size_t strcspn(const char* s, const char* reject) {
     }
     return count;
 }
+#endif /* _RIN_STRING_HOST_OWNS(strcspn) */
 
+#if !_RIN_STRING_HOST_OWNS(strpbrk)
 RIN_STRING_INLINE char* strpbrk(const char* s, const char* accept) {
     while (*s) {
         const char* a = accept;
@@ -338,12 +388,14 @@ RIN_STRING_INLINE char* strpbrk(const char* s, const char* accept) {
     }
     return NULL;
 }
+#endif /* _RIN_STRING_HOST_OWNS(strpbrk) */
 
 char* strtok(char* str, const char* delim);
 
 /* Caller-owned reentrant tokenizer.  The save pointer is the only mutable
  * state, so two parsers can be interleaved without touching the process-wide
  * compatibility cursor used by strtok(). */
+#if !_RIN_STRING_HOST_OWNS(strtok_r)
 RIN_STRING_INLINE char* strtok_r(char* str, const char* delim,
                                 char** saveptr) {
     char* cursor;
@@ -385,6 +437,7 @@ RIN_STRING_INLINE char* strtok_r(char* str, const char* delim,
     *saveptr = NULL;
     return start;
 }
+#endif /* _RIN_STRING_HOST_OWNS(strtok_r) */
 #endif /* strlen */
 
 /* ═══════════════════════════════════════════════════════════════
@@ -597,6 +650,7 @@ const char* rin_strerror_thread_locale(int errnum) __attribute__((weak));
 #define _RIN_STRERROR_HAS_THREAD_LOCALE_HOOK 1
 #endif
 
+#if !_RIN_STRING_HOST_OWNS(strerror)
 RIN_STRING_INLINE const char* strerror(int errnum) {
 #ifdef _RIN_STRERROR_HAS_THREAD_LOCALE_HOOK
     if (rin_strerror_thread_locale) {
@@ -621,6 +675,7 @@ RIN_STRING_INLINE const char* strerror(int errnum) {
     (void)_rin_strerror_unknown_message(errnum, unknown);
     return unknown;
 }
+#endif /* _RIN_STRING_HOST_OWNS(strerror) */
 
 /* POSIX/XSI strerror_r: caller-owned output and an explicit ERANGE result. */
 #if !defined(__RIN_FEATURES_GNU) && !defined(_GNU_SOURCE)
