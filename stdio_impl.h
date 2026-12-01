@@ -2817,10 +2817,10 @@ static inline ssize_t _rin_stdio_getdelim(char** lineptr, size_t* n,
             }
             break;
         }
-        /* The buffer needs one more byte for its terminator. Keep the last
-         * valid index below the maximum object size as well as the return
-         * type limit, so the overflow path itself never indexes SSIZE_MAX. */
-        if (length >= (size_t)SSIZE_MAX - 1u) {
+        /* A record may be exactly SSIZE_MAX bytes (its delimiter included).
+         * The byte after that is consumed but refused, and the partial line
+         * keeps its terminator inside the buffer grown for it. */
+        if (length >= (size_t)SSIZE_MAX) {
             (*lineptr)[length] = '\0';
             stream->error = 1;
             errno = EOVERFLOW;
