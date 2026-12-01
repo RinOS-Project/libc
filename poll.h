@@ -352,6 +352,14 @@ static inline int __rin_select_update_timeval(
 /* poll - ファイルディスクリプタを監視
  * 戻り値: イベントが発生したfdの数、0=タイムアウト、-1=エラー
  */
+/* A failed poll reports no readiness: clear every revents, since the kernel
+ * may have written some before it reported the error. */
+static inline void __rin_poll_clear_revents(struct pollfd* fds, nfds_t nfds) {
+    nfds_t index;
+    if (!fds) return;
+    for (index = 0u; index < nfds; ++index) fds[index].revents = 0;
+}
+
 static inline int poll(struct pollfd* fds, nfds_t nfds, int timeout) {
     int64_t timeout_ns;
     __rin_pthread_cancel_point_if_linked();
@@ -363,6 +371,7 @@ static inline int poll(struct pollfd* fds, nfds_t nfds, int timeout) {
     {
         int result = __rin_poll_syscall_without_mask_change(
             fds, nfds, timeout_ns);
+        if (result < 0) __rin_poll_clear_revents(fds, nfds);
         __rin_pthread_cancel_point_if_linked();
         return result;
     }
@@ -385,6 +394,7 @@ static inline int __rin_ppoll_impl(struct pollfd* fds, nfds_t nfds,
             timeout_ts, &timeout_snapshot, &timeout_ns) != 0)
         return -1;
     result = __rin_ppoll_syscall_once(fds, nfds, timeout_ns, sigmask);
+    if (result < 0) __rin_poll_clear_revents(fds, nfds);
     __rin_pthread_cancel_point_if_linked();
     return result;
 }
@@ -405,6 +415,18 @@ static inline int ppoll(struct pollfd* fds, nfds_t nfds,
 /* `select()` writes the monotonic time remaining to a non-NULL mutable
  * `timeval` after the poll wait returns. `pselect()` takes a const `timespec`
  * and never writes it back. */
+/* A failed select leaves no readiness behind: the kernel may have written
+ * partial bits before reporting the error, so clear every set. POSIX leaves the
+ * sets unspecified on error; clearing them is the RinOS contract. */
+static inline void __rin_select_clear_sets(int nfds, fd_set* readfds,
+                                           fd_set* writefds,
+                                           fd_set* exceptfds) {
+    (void)nfds;
+    if (readfds) FD_ZERO(readfds);
+    if (writefds) FD_ZERO(writefds);
+    if (exceptfds) FD_ZERO(exceptfds);
+}
+
 static inline int select(int nfds, fd_set* readfds, fd_set* writefds,
                          fd_set* exceptfds, struct timeval* timeout) {
     int64_t timeout_ns;
@@ -437,6 +459,7 @@ static inline int select(int nfds, fd_set* readfds, fd_set* writefds,
     int ret = __rin_select_syscall_once(
         nfds, readfds, writefds, exceptfds, timeout_ns, NULL);
     int poll_errno = errno;
+    if (ret < 0) __rin_select_clear_sets(nfds, readfds, writefds, exceptfds);
     __rin_pthread_cancel_point_if_linked();
     if (timeout && __rin_select_update_timeval(
             timeout, original_timeout, &timeout_start) != 0) {
@@ -464,6 +487,7 @@ static inline int pselect(int nfds, fd_set* readfds, fd_set* writefds,
         __rin_pthread_cancel_point_if_linked();
         result = __rin_select_syscall_once(
             nfds, readfds, writefds, exceptfds, timeout_ns, sigmask);
+        if (result < 0) __rin_select_clear_sets(nfds, readfds, writefds, exceptfds);
         __rin_pthread_cancel_point_if_linked();
         return result;
     }
