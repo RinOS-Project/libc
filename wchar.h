@@ -220,6 +220,11 @@ static inline size_t wcsxfrm_l(wchar_t* dest, const wchar_t* src, size_t n,
 }
 #endif
 
+#if defined(_WIN32)
+/* Hosted Windows: the host CRT owns wcsspn(); a static body would clash with
+ * the extern declaration in the host wchar.h. */
+size_t wcsspn(const wchar_t* s, const wchar_t* accept);
+#else
 static inline size_t wcsspn(const wchar_t* s, const wchar_t* accept) {
     size_t count = 0;
     while (*s) {
@@ -231,6 +236,7 @@ static inline size_t wcsspn(const wchar_t* s, const wchar_t* accept) {
     }
     return count;
 }
+#endif
 
 static inline size_t wcscspn(const wchar_t* s, const wchar_t* reject) {
     size_t count = 0;

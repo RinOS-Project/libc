@@ -104,7 +104,12 @@ typedef uintptr_t      pthread_t;
 #endif
 #ifndef _PTHREAD_H
 typedef unsigned int   pthread_key_t;
+#if defined(_WIN32)
+/* Same width and type as the hosted pthread.h (winpthreads: long). */
+typedef long           pthread_once_t;
+#else
 typedef int            pthread_once_t;
+#endif
 #endif
 
 #else

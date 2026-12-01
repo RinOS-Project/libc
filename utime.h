@@ -9,6 +9,9 @@
 
 #include "errno.h"
 #include "fcntl.h"
+/* On a hosted Windows build fcntl.h delegates to the host header, which has
+ * no AT_* constants; the futimens/utimensat interface needs the RinOS ones. */
+#include "fcntl_flags.h"
 #include "time.h"
 #include "sys/time.h"
 #include <rin/time/futimens_abi.h>

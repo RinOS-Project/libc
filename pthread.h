@@ -261,7 +261,13 @@ typedef struct {
     int pshared;
 } pthread_condattr_t;
 
+#if defined(_WIN32)
+/* winpthreads declares pthread_once_t as long; both are 32 bits under LLP64,
+ * so matching it keeps a hosted TU that includes both headers consistent. */
+typedef long pthread_once_t;
+#else
 typedef int pthread_once_t;
+#endif
 
 typedef struct {
     volatile uint32_t readers; /* packed atomic reader count and writer gate */
