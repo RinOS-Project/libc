@@ -6,7 +6,7 @@
 
 #if defined(__STDC_HOSTED__) && __STDC_HOSTED__ && \
     (!defined(RIN_FREESTANDING) || !(RIN_FREESTANDING)) && \
-    (defined(__unix__) || defined(__APPLE__)) && \
+    (defined(__unix__) || defined(__APPLE__) || defined(_WIN32)) && \
     (defined(__GNUC__) || defined(__clang__)) && \
     !defined(_RIN_PTHREAD_SYSCALL0) && \
     !defined(_RIN_PTHREAD_SELF_SYSCALL0) && \
