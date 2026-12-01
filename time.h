@@ -1299,6 +1299,7 @@ static inline int __rin_time_clock_getres(int32_t clk_id,
         RIN_CLOCK_TIMESPEC_USER_GETRES, clk_id, res);
 #else
 #if defined(RIN_TIME_HOSTED_WINDOWS_NO_PROVIDER)
+    (void)res;
     if (clk_id != RIN_CLOCK_ID_REALTIME &&
         clk_id != RIN_CLOCK_ID_MONOTONIC &&
         clk_id != RIN_CLOCK_ID_PROCESS_CPUTIME &&

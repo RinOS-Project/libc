@@ -58,6 +58,60 @@ struct tms {
 #endif
 #endif
 
+#if defined(_WIN32) && defined(__STDC_HOSTED__) && __STDC_HOSTED__ && \
+    (!defined(RIN_FREESTANDING) || !(RIN_FREESTANDING)) && \
+    !defined(RIN_KERNEL) && !defined(RIN_TIMES_CUSTOM_SYSCALL_HOOK)
+/* Hosted Windows: the MSVCRT has no times(), and the RinOS process
+ * accounting syscall is not a Windows host ABI.  Provide times() from the
+ * Windows process accounting so the host reports real CPU and elapsed time.
+ * The clock is 100 Hz (10 ms ticks), matching _SC_CLK_TCK.  Children are not
+ * tracked by this provider, so cutime and cstime are zero. */
+typedef struct _RinTimesFileTime {
+    unsigned long low;
+    unsigned long high;
+} _RinTimesFileTime;
+__declspec(dllimport) void* _rin_times_current_process(void)
+    __asm__("GetCurrentProcess");
+__declspec(dllimport) int _rin_times_get_process_times(
+    void* process, _RinTimesFileTime* created, _RinTimesFileTime* exited,
+    _RinTimesFileTime* kernel, _RinTimesFileTime* user)
+    __asm__("GetProcessTimes");
+__declspec(dllimport) unsigned long long _rin_times_tick_count64(void)
+    __asm__("GetTickCount64");
+
+static inline unsigned long long _rin_times_filetime_value(
+    const _RinTimesFileTime* value)
+{
+    return ((unsigned long long)value->high << 32) |
+           (unsigned long long)value->low;
+}
+
+static inline clock_t times(struct tms* buffer)
+{
+    _RinTimesFileTime created;
+    _RinTimesFileTime exited;
+    _RinTimesFileTime kernel;
+    _RinTimesFileTime user;
+    unsigned long long elapsed_ms;
+
+    if (buffer == NULL) {
+        errno = EFAULT;
+        return (clock_t)-1;
+    }
+    if (!_rin_times_get_process_times(_rin_times_current_process(),
+                                      &created, &exited, &kernel, &user)) {
+        errno = EIO;
+        return (clock_t)-1;
+    }
+    /* FILETIME counts 100 ns units; one 10 ms clock tick is 100000 units. */
+    buffer->tms_utime = (clock_t)(_rin_times_filetime_value(&user) / 100000u);
+    buffer->tms_stime = (clock_t)(_rin_times_filetime_value(&kernel) / 100000u);
+    buffer->tms_cutime = 0;
+    buffer->tms_cstime = 0;
+    elapsed_ms = _rin_times_tick_count64();
+    return (clock_t)(elapsed_ms / 10u);
+}
+#else
 static inline clock_t times(struct tms* buffer)
 {
     intptr_t result;
@@ -80,6 +134,7 @@ static inline clock_t times(struct tms* buffer)
     }
     return (clock_t)result;
 }
+#endif
 
 #ifdef __cplusplus
 }
