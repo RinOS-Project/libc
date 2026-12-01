@@ -2405,6 +2405,22 @@ static inline int _rin_pathconf_fd_is_terminal(int fd) {
     return result;
 }
 
+/* sys/statvfs.h defines these capability bits, but it can be entered from this
+ * header through an include cycle before its macros exist. The values must
+ * match sys/statvfs.h; both definitions are guarded. */
+#ifndef ST_RIN_PC_2_SYMLINKS_VALID
+#define ST_RIN_PC_2_SYMLINKS_VALID 0x00010000ul
+#endif
+#ifndef ST_RIN_PC_2_SYMLINKS_SUPPORTED
+#define ST_RIN_PC_2_SYMLINKS_SUPPORTED 0x00020000ul
+#endif
+#ifndef ST_RIN_PC_SYNC_IO_VALID
+#define ST_RIN_PC_SYNC_IO_VALID 0x00040000ul
+#endif
+#ifndef ST_RIN_PC_SYNC_IO_SUPPORTED
+#define ST_RIN_PC_SYNC_IO_SUPPORTED 0x00080000ul
+#endif
+
 static inline long _rin_pathconf_capability_value(
     unsigned long flags, int name, int saved_errno) {
     unsigned long valid_flag;

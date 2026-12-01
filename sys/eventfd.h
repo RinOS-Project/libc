@@ -10,6 +10,7 @@
 #define _SYS_EVENTFD_H
 
 #include "../fcntl.h"
+#include "../fcntl_flags.h"
 #include "../stdint.h"
 
 #define SYS_eventfd2 SYS_EVENTFD2

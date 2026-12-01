@@ -2,6 +2,7 @@
 #define RIN_FCNTL_ADVISE_RUNTIME_IMPLEMENTATION 1
 #define RIN_MMAN_POSIX_ADVISE_RUNTIME_IMPLEMENTATION 1
 #include "fcntl.h"
+#include "fcntl_flags.h"
 #include "sys/mman.h"
 #include "sys/syscall.h"
 #include "sys/xattr.h"
