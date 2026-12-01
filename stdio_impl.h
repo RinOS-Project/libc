@@ -2286,22 +2286,46 @@ static inline int _rin_stdio_flush_output_buffer(FILE* stream) {
  * glibc's ignored _IO_OVERFLOW result). Takes stdout's lock
  * (recursive) under the input lock; no library path locks in the reverse
  * order, so the edge cannot cycle. */
-static inline void _rin_stdio_flush_stdout_before_input(FILE* input) {
-    FILE* output = &_stdout_file;
+static inline int _rin_stdio_flush_line_output_stream(FILE* output) {
     int owned;
-    if (!input || input->eof) return;
-    if (input->buf_mode != _IOLBF && input->buf_mode != _IONBF) return;
-#if defined(RIN_USERSPACE)
-    if (rin_stdio_memstream_kind(input) != RIN_STDIO_MEMSTREAM_NONE) return;
-#endif
+    int status = 0;
+    if (!output) return 0;
     owned = _rin_stdio_stream_owned_by_current(output);
     if (!owned) flockfile(output);
     if (output->buf_mode == _IOLBF &&
         _rin_stdio_output_buffer_enabled(output) &&
         _rin_stdio_get_io_direction(output) != _RIN_STDIO_IO_DIRECTION_READ &&
         (output->mode & O_ACCMODE) != O_RDONLY)
-        (void)_rin_stdio_flush_output_buffer(output);
+        status = _rin_stdio_flush_output_buffer(output);
     if (!owned) funlockfile(output);
+    return status;
+}
+
+/* A blocking read from an unbuffered or line-buffered input first flushes
+ * every line-buffered output stream, as glibc's _IO_flush_all_linebuffered
+ * does, so prompts without a trailing newline are visible before the wait. */
+static inline int _rin_stdio_flush_stdout_before_input(FILE* input) {
+    size_t bucket;
+    if (!input || input->eof) return 0;
+    if (input->buf_mode != _IOLBF && input->buf_mode != _IONBF) return 0;
+#if defined(RIN_USERSPACE)
+    if (rin_stdio_memstream_kind(input) != RIN_STDIO_MEMSTREAM_NONE) return 0;
+#endif
+    /* stdout leads so prompts appear in the order the program wrote them.  A
+     * failed prompt flush keeps its bytes and fails the read, so the caller
+     * can retry; other streams are flushed on a best-effort basis. */
+    if (_rin_stdio_flush_line_output_stream(&_stdout_file) != 0) return -1;
+    for (bucket = 0u; bucket < _RIN_STDIO_STREAM_INDEX_BUCKET_COUNT; ++bucket) {
+        _RinStdioStreamOwner* owner = __atomic_load_n(
+            &_rin_stdio_stream_index_buckets[bucket], __ATOMIC_ACQUIRE);
+        while (owner != NULL) {
+            if (owner->stream != input && owner->stream != NULL &&
+                owner->stream != &_stdout_file)
+                (void)_rin_stdio_flush_line_output_stream(owner->stream);
+            owner = __atomic_load_n(&owner->index_next, __ATOMIC_ACQUIRE);
+        }
+    }
+    return 0;
 }
 
 /* Returns the number of source bytes copied into the stream or handed to the
@@ -2585,7 +2609,7 @@ _RIN_STDIO_INTERNAL intptr_t _rin_stdio_read_block(FILE* stream,
     if (!_rin_stdio_stream_is_readable(stream)) return -1;
     _rin_stdio_initialize_standard_buffer(stream);
     if (!_rin_stdio_input_buffer_enabled(stream)) {
-        _rin_stdio_flush_stdout_before_input(stream);
+        if (_rin_stdio_flush_stdout_before_input(stream) != 0) return -1;
         _rin_stdio_set_io_direction(stream, _RIN_STDIO_IO_DIRECTION_READ);
         return _rin_stdio_read_backend(stream, output, length);
     }
@@ -2596,7 +2620,7 @@ _RIN_STDIO_INTERNAL intptr_t _rin_stdio_read_block(FILE* stream,
         /* Refill in blocks for line-buffered input as well.  Bytes beyond a
          * newline remain in FILE for later calls, avoiding one syscall per
          * byte while preserving the caller-visible line boundary. */
-        _rin_stdio_flush_stdout_before_input(stream);
+        if (_rin_stdio_flush_stdout_before_input(stream) != 0) return -1;
         result = _rin_stdio_read_backend(stream, stream->buf,
                                          stream->buf_size);
         if (result < 0) return result;
