@@ -582,6 +582,53 @@ static inline int _netdb_resolved_system_error_status(
 #include "internal/netdb_database.h"
 #include "internal/rin_rfc6724.h"
 
+/* RFC 6724 policy for getaddrinfo ordering: /etc/gai.conf overrides the
+ * default table.  The file is read on every call, so policy edits take effect
+ * on the next lookup.  A missing, oversized, unreadable, or malformed file
+ * selects the RFC 6724 default table (fail-closed; no partial override). */
+#ifndef RIN_NETDB_GAI_CONF_PATH
+#define RIN_NETDB_GAI_CONF_PATH "/etc/gai.conf"
+#endif
+#define RIN_NETDB_GAI_CONF_BYTES 4096u
+#define RIN_NETDB_GAI_POLICY_CAPACITY (RIN_RFC6724_MAX_CANDIDATES + 16u)
+
+static inline const RinRfc6724Policy* _netdb_load_gai_policy(
+    RinRfc6724PolicyEntry* storage, size_t capacity, RinRfc6724Policy* out) {
+    char text[RIN_NETDB_GAI_CONF_BYTES];
+    size_t length = 0u;
+    int saved_errno = errno;
+    const RinRfc6724Policy* result = &rin_rfc6724_default_policy;
+    int fd = open(RIN_NETDB_GAI_CONF_PATH, O_RDONLY);
+    if (fd < 0) {
+        errno = saved_errno;
+        return result;
+    }
+    for (;;) {
+        ssize_t got;
+        if (length == sizeof(text)) {
+            /* A file of exactly the buffer size is accepted only when nothing
+             * follows it; anything longer is refused. */
+            char probe;
+            got = read(fd, &probe, 1u);
+            if (got != 0) goto done;
+            break;
+        }
+        got = read(fd, text + length, sizeof(text) - length);
+        if (got < 0) {
+            if (errno == EINTR) continue;
+            goto done;
+        }
+        if (got == 0) break;
+        length += (size_t)got;
+    }
+    if (rin_rfc6724_parse_gai_conf(text, length, storage, capacity, out))
+        result = out;
+done:
+    (void)close(fd);
+    errno = saved_errno;
+    return result;
+}
+
 static inline int _netdb_parse_service_port(const char* service,
                                              int socket_type,
                                              uint16_t* port_out) {
@@ -1649,7 +1696,14 @@ static inline int getaddrinfo(const char* node, const char* service,
                 ++destination_count;
             }
         }
-        rin_rfc6724_sort(ordered, destination_count);
+        {
+            RinRfc6724PolicyEntry policy_storage[RIN_NETDB_GAI_POLICY_CAPACITY];
+            RinRfc6724Policy policy;
+            rin_rfc6724_sort_in(
+                _netdb_load_gai_policy(policy_storage,
+                                       RIN_NETDB_GAI_POLICY_CAPACITY, &policy),
+                ordered, destination_count);
+        }
 
         for (ordinal = 0u; ordinal < destination_count; ++ordinal) {
             size_t selected = ordered[ordinal].original_index;
