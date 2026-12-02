@@ -39,7 +39,10 @@
     !defined(RIN_KERNEL) && \
     (defined(__RINOS__) || defined(RIN_USERSPACE) || \
      defined(RIN_FREESTANDING))
-#include "signal.h"
+/* Angle form: a quoted include finds this directory's signal.h through the
+ * current directory, and its #include_next would then restart the search at
+ * the first -I entry and re-enter this header. */
+#include <signal.h>
 #if defined(_RIN_SIGNAL_POSIX_VISIBLE)
 #define _RIN_STDLIB_HAS_SIGNAL_API 1
 #endif
