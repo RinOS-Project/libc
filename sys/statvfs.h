@@ -26,6 +26,31 @@ extern "C" {
 typedef unsigned long fsblkcnt_t;
 typedef unsigned long fsfilcnt_t;
 
+/* On 32-bit targets with _FILE_OFFSET_BITS=64, the legacy names statvfs and
+ * fstatvfs select the wide-count layout, as they do under glibc.  Elsewhere the
+ * legacy 'unsigned long' layout is the default and statvfs64()/fstatvfs64()
+ * name the wide layout explicitly.  Both layouts share the same field order;
+ * the wide layout is the 88-byte RinStatVfsPosix64 wire record. */
+#if defined(_FILE_OFFSET_BITS) && (_FILE_OFFSET_BITS == 64) && \
+    defined(__SIZEOF_LONG__) && (__SIZEOF_LONG__ == 4)
+#define _RIN_STATVFS_WIDE_COUNTS 1
+#endif
+
+struct statvfs64 {
+    uint64_t       f_bsize;
+    uint64_t       f_frsize;
+    uint64_t       f_blocks;
+    uint64_t       f_bfree;
+    uint64_t       f_bavail;
+    uint64_t       f_files;
+    uint64_t       f_ffree;
+    uint64_t       f_favail;
+    uint64_t       f_fsid;
+    uint64_t       f_flag;
+    uint64_t       f_namemax;
+};
+
+#ifndef _RIN_STATVFS_WIDE_COUNTS
 struct statvfs {
     unsigned long  f_bsize;
     unsigned long  f_frsize;
@@ -39,6 +64,7 @@ struct statvfs {
     unsigned long  f_flag;
     unsigned long  f_namemax;
 };
+#endif
 
 #ifndef ST_RDONLY
 #define ST_RDONLY 1u
@@ -102,6 +128,49 @@ static inline int __rin_statvfs_status_result(intptr_t result) {
     return 0;
 }
 
+/* Requests the wide (word_size 8) wire layout.  The kernel writes eleven
+ * 64-bit counters on every target, so no 32-bit count can wrap. */
+#define _RIN_STATVFS_WIDE_WORD_SIZE 8u
+
+static inline int statvfs64(const char* path, struct statvfs64* buf) {
+    RinStatVfsRequestV1 request;
+    intptr_t result;
+    if (!path || !buf) {
+        errno = EFAULT;
+        return -1;
+    }
+    request.struct_size = sizeof(request);
+    request.version = RIN_STATVFS_ABI_VERSION;
+    request.word_size = _RIN_STATVFS_WIDE_WORD_SIZE;
+    request.path = (uint64_t)(uintptr_t)path;
+    request.buffer = (uint64_t)(uintptr_t)buf;
+    request.reserved = 0u;
+    result = _RIN_STATVFS_SYSCALL1(RIN_SYS_STATVFS_GET, &request);
+    return __rin_statvfs_status_result(result);
+}
+
+
+static inline int fstatvfs64(int fd, struct statvfs64* buf) {
+    RinStatVfsFdRequestV1 request;
+    intptr_t result;
+    if (fd < 0) {
+        errno = EBADF;
+        return -1;
+    }
+    if (!buf) {
+        errno = EFAULT;
+        return -1;
+    }
+    request.struct_size = sizeof(request);
+    request.version = RIN_STATVFS_ABI_VERSION;
+    request.word_size = _RIN_STATVFS_WIDE_WORD_SIZE;
+    request.fd = fd;
+    request.reserved0 = 0u;
+    request.buffer = (uint64_t)(uintptr_t)buf;
+    result = _RIN_STATVFS_SYSCALL1(RIN_SYS_STATVFS_GET_FD, &request);
+    return __rin_statvfs_status_result(result);
+}
+#ifndef _RIN_STATVFS_WIDE_COUNTS
 static inline int statvfs(const char* path, struct statvfs* buf) {
     RinStatVfsRequestV1 request;
     intptr_t result;
@@ -140,6 +209,12 @@ static inline int fstatvfs(int fd, struct statvfs* buf) {
     result = _RIN_STATVFS_SYSCALL1(RIN_SYS_STATVFS_GET_FD, &request);
     return __rin_statvfs_status_result(result);
 }
+#else
+/* Wide-count feature mode: the public names resolve to the 64-bit layout. */
+#define statvfs statvfs64
+#define fstatvfs fstatvfs64
+#endif
+
 #ifdef __cplusplus
 }
 #endif
