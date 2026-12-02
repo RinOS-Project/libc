@@ -2821,7 +2821,18 @@ static inline ssize_t _rin_stdio_getdelim(char** lineptr, size_t* n,
          * The byte after that is consumed but refused, and the partial line
          * keeps its terminator inside the buffer grown for it. */
         if (length >= (size_t)SSIZE_MAX) {
+            /* GCC's array-bounds analysis cannot bound the grown buffer here
+             * (its size is only known as [0, PTRDIFF_MAX]); the store is in
+             * range because the growth rule keeps length + 1 <= capacity. */
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Warray-bounds"
+#pragma GCC diagnostic ignored "-Wstringop-overflow"
+#endif
             (*lineptr)[length] = '\0';
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
             stream->error = 1;
             errno = EOVERFLOW;
             funlockfile(stream);
