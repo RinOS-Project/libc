@@ -261,6 +261,38 @@ const char* rin_locale_l_am_pm(locale_t locobj, int hour);
 const char* rin_locale_l_time_format(locale_t locobj, char conversion);
 const char* rin_locale_l_codeset(locale_t locobj);
 const char* rin_locale_l_currency_string(locale_t locobj);
+
+/* LC_TIME の元号・代替数字カタログ。構造体と文字列は不変で、locale objectの
+ * 寿命を越えて有効。代替表現が未定義のlocaleでは eras/alt_digits が空になり、
+ * 呼び出し側は基底の変換へフォールバックする。LC_GLOBAL_LOCALEは
+ * process localeを選択する。 */
+#define RIN_LOCALE_ERA_OPEN_END 0x7fffffff
+
+typedef struct RinLocaleEra {
+    int start_year;
+    int start_month;
+    int start_day;
+    int end_year;   /* RIN_LOCALE_ERA_OPEN_END なら終端なし */
+    int end_month;
+    int end_day;
+    int first_year; /* start_year の元号年（通常 1） */
+    const char* name;
+    const char* format; /* %EY の展開。%EC（元号名）と %Ey（元号年）を使う */
+} RinLocaleEra;
+
+typedef struct RinLocaleTimeExtras {
+    const RinLocaleEra* eras; /* 新しい元号から順に並ぶ */
+    size_t era_count;
+    const char* era_spec;            /* nl_langinfo(ERA) 用の ';' 区切り */
+    const char* era_date_time_format; /* ERA_D_T_FMT */
+    const char* era_date_format;      /* ERA_D_FMT */
+    const char* era_time_format;      /* ERA_T_FMT */
+    const char* alt_digits_spec;      /* nl_langinfo(ALT_DIGITS) 用 */
+    const char* const* alt_digits;    /* 値 0..alt_digit_count-1 の代替数字 */
+    size_t alt_digit_count;
+} RinLocaleTimeExtras;
+
+const RinLocaleTimeExtras* rin_locale_l_time_extras(locale_t locobj);
 enum {
     RIN_LOCALE_MESSAGE_YESEXPR = 0,
     RIN_LOCALE_MESSAGE_NOEXPR = 1,

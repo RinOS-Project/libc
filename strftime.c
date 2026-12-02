@@ -83,6 +83,120 @@ static const char* rin_strftime_time_format(const RinStrftimeWriter* writer,
 #endif
 }
 
+static void rin_strftime_text(RinStrftimeWriter* writer, const char* text,
+                              size_t maximum);
+static void rin_strftime_number(RinStrftimeWriter* writer,
+                                unsigned int value, unsigned int width,
+                                char padding);
+static void rin_strftime_composite(RinStrftimeWriter* writer,
+                                   const char* format,
+                                   const struct tm* value,
+                                   unsigned int depth);
+
+/* %E（元号）と %O（代替数字）は、locale catalogに該当データがあるときだけ
+ * 適用する。データがなければ呼び出し側が基底の変換を使う（POSIX 準拠）。 */
+static const RinLocaleTimeExtras* rin_strftime_extras(
+    const RinStrftimeWriter* writer) {
+#if defined(RIN_USERSPACE)
+    if (!writer) return NULL;
+    return rin_locale_l_time_extras(writer->locale);
+#else
+    (void)writer;
+    return NULL;
+#endif
+}
+
+static int rin_strftime_date_before(int year, int month, int day,
+                                    int other_year, int other_month,
+                                    int other_day) {
+    if (year != other_year) return year < other_year;
+    if (month != other_month) return month < other_month;
+    return day < other_day;
+}
+
+/* 新しい元号から順に照合し、日付を含む最初の元号を返す。 */
+static const RinLocaleEra* rin_strftime_find_era(
+    const RinLocaleTimeExtras* extras, const struct tm* value) {
+    const int year = value->tm_year + 1900;
+    const int month = value->tm_mon + 1;
+    const int day = value->tm_mday;
+    size_t index;
+    if (!extras || !extras->eras) return NULL;
+    for (index = 0u; index < extras->era_count; ++index) {
+        const RinLocaleEra* era = &extras->eras[index];
+        if (rin_strftime_date_before(year, month, day, era->start_year,
+                                     era->start_month, era->start_day))
+            continue;
+        if (era->end_year != RIN_LOCALE_ERA_OPEN_END &&
+            rin_strftime_date_before(era->end_year, era->end_month,
+                                     era->end_day, year, month, day))
+            continue;
+        return era;
+    }
+    return NULL;
+}
+
+/* 元号修飾子（%E）を処理する。処理できた場合は1、基底変換へ戻す場合は0。 */
+static int rin_strftime_era_conversion(RinStrftimeWriter* writer,
+                                       char conversion,
+                                       const struct tm* value,
+                                       unsigned int depth) {
+    const RinLocaleTimeExtras* extras = rin_strftime_extras(writer);
+    const RinLocaleEra* era = rin_strftime_find_era(extras, value);
+    const char* format = NULL;
+    if (!era) return 0;
+    switch (conversion) {
+        case 'C':
+            rin_strftime_text(writer, era->name, RIN_STRFTIME_LOCALE_TEXT_MAX);
+            return 1;
+        case 'y':
+            rin_strftime_number(
+                writer,
+                (unsigned int)(value->tm_year + 1900 - era->start_year +
+                               era->first_year),
+                1u, '0');
+            return 1;
+        case 'Y':
+            rin_strftime_composite(writer, era->format, value, depth);
+            return 1;
+        case 'c': format = extras->era_date_time_format; break;
+        case 'x': format = extras->era_date_format; break;
+        case 'X': format = extras->era_time_format; break;
+        default: return 0;
+    }
+    if (!format || format[0] == '\0') return 0;
+    rin_strftime_composite(writer, format, value, depth);
+    return 1;
+}
+
+/* 代替数字（%O）を処理する。代替数字が定義されていない値は基底の数字を使う。 */
+static int rin_strftime_alt_number(RinStrftimeWriter* writer,
+                                   char conversion, const struct tm* value) {
+    const RinLocaleTimeExtras* extras = rin_strftime_extras(writer);
+    unsigned int number;
+    const char* text;
+    switch (conversion) {
+        case 'd':
+        case 'e': number = (unsigned int)value->tm_mday; break;
+        case 'H': number = (unsigned int)value->tm_hour; break;
+        case 'I':
+            number = (unsigned int)(value->tm_hour % 12);
+            if (number == 0u) number = 12u;
+            break;
+        case 'm': number = (unsigned int)value->tm_mon + 1u; break;
+        case 'M': number = (unsigned int)value->tm_min; break;
+        case 'S': number = (unsigned int)value->tm_sec; break;
+        case 'y': number = (unsigned int)((value->tm_year + 1900) % 100); break;
+        default: return 0;
+    }
+    if (!extras || !extras->alt_digits || number >= extras->alt_digit_count)
+        return 0;
+    text = extras->alt_digits[number];
+    if (!text || text[0] == '\0') return 0;
+    rin_strftime_text(writer, text, RIN_STRFTIME_LOCALE_TEXT_MAX);
+    return 1;
+}
+
 /* Hosted CRT headers annotate the format parameter as nonnull even though
  * Rin's bounded formatter deliberately reports EINVAL for a NULL format.
  * Keep that contract while hiding the comparison from -Wnonnull-compare. */
@@ -278,6 +392,12 @@ static int rin_strftime_format(RinStrftimeWriter* writer, const char* format,
             writer->error = EINVAL;
             break;
         }
+        if (modifier == 'E' &&
+            rin_strftime_era_conversion(writer, conversion, value, depth))
+            continue;
+        if (modifier == 'O' &&
+            rin_strftime_alt_number(writer, conversion, value))
+            continue;
 
         switch (conversion) {
             case 'a':

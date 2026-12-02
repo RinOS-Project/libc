@@ -152,12 +152,26 @@ static inline char* rin_langinfo_for_locale(nl_item item, locale_t locale) {
     case ERA_D_T_FMT:
     case ERA_T_FMT:
     case ALT_DIGITS:
-        /* 現行LC_TIME catalogは西暦・Latin数字のみを提供する。 */
+        /* 元号・代替数字は LC_TIME catalog に定義された locale だけが持つ。
+         * 定義がない有効 locale は空文字を返す（POSIX）。 */
         if (!rin_locale_l_time_format(locale, 'X')) {
             errno = EINVAL;
             return (char*)"";
         }
-        value = "";
+        {
+            const RinLocaleTimeExtras* extras =
+                rin_locale_l_time_extras(locale);
+            value = "";
+            if (extras) {
+                if (item == ERA) value = extras->era_spec;
+                else if (item == ERA_D_FMT) value = extras->era_date_format;
+                else if (item == ERA_D_T_FMT)
+                    value = extras->era_date_time_format;
+                else if (item == ERA_T_FMT) value = extras->era_time_format;
+                else value = extras->alt_digits_spec;
+                if (!value) value = "";
+            }
+        }
         break;
     case YESEXPR:
         value = rin_locale_l_message(locale, RIN_LOCALE_MESSAGE_YESEXPR);

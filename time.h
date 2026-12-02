@@ -2159,6 +2159,11 @@ typedef struct {
     int iso_week;
     int has_iso_year;
     int has_iso_weekday;
+    int has_era;
+    int era_start_year;
+    int era_first_year;
+    int era_year;
+    int has_era_year;
 } RinStrptimeState;
 
 #if defined(RIN_USERSPACE)
@@ -2375,6 +2380,102 @@ static inline int _strptime_iso_weeks_in_year(int year) {
             (january_first == 3 && _strptime_leap_year(year))) ? 53 : 52;
 }
 
+/* %O 修飾子の数値は、locale catalogの代替数字が一致すればその値を使い、
+ * それ以外は通常の10進数字として解析する。 */
+static inline int _strptime_parse_field(const RinStrptimeState* state,
+                                        char modifier, const char** text,
+                                        int minimum_digits,
+                                        int maximum_digits, int minimum,
+                                        int maximum, int* result) {
+#if defined(RIN_USERSPACE)
+    if (modifier == 'O') {
+        const RinLocaleTimeExtras* extras =
+            rin_locale_l_time_extras(state->locale);
+        size_t best_length = 0u;
+        int best_value = -1;
+        size_t value;
+        if (extras && extras->alt_digits) {
+            for (value = 0u; value < extras->alt_digit_count &&
+                             (long)value <= (long)maximum; ++value) {
+                const char* digits = extras->alt_digits[value];
+                size_t length = 0u;
+                if (!digits || digits[0] == '\0' || (long)value < (long)minimum)
+                    continue;
+                while (digits[length] != '\0' &&
+                       (*text)[length] == digits[length])
+                    ++length;
+                if (digits[length] == '\0' && length > best_length) {
+                    best_length = length;
+                    best_value = (int)value;
+                }
+            }
+            if (best_value >= 0) {
+                *text += best_length;
+                *result = best_value;
+                return 1;
+            }
+        }
+    }
+#else
+    (void)state;
+    (void)modifier;
+#endif
+    return _strptime_parse_int(text, minimum_digits, maximum_digits, minimum,
+                               maximum, result);
+}
+
+/* %EC／%EY の元号名を入力先頭から照合する。一致した元号を state に記録する。 */
+static inline int _strptime_match_era_name(RinStrptimeState* state,
+                                           const char** text) {
+#if defined(RIN_USERSPACE)
+    const RinLocaleTimeExtras* extras =
+        rin_locale_l_time_extras(state->locale);
+    size_t index;
+    if (!extras || !extras->eras) return 0;
+    for (index = 0u; index < extras->era_count; ++index) {
+        const RinLocaleEra* era = &extras->eras[index];
+        size_t length = 0u;
+        if (!era->name || era->name[0] == '\0') continue;
+        while (era->name[length] != '\0' &&
+               (*text)[length] == era->name[length])
+            ++length;
+        if (era->name[length] != '\0') continue;
+        *text += length;
+        state->has_era = 1;
+        state->era_start_year = era->start_year;
+        state->era_first_year = era->first_year;
+        return 1;
+    }
+    return 0;
+#else
+    (void)state;
+    (void)text;
+    return 0;
+#endif
+}
+
+/* %Ec／%Ex／%EX は元号用の書式を使う。書式がなければ基底の書式を使う。 */
+static inline const char* _strptime_select_format(
+    const RinStrptimeState* state, char modifier, char conversion,
+    const char* fallback) {
+#if defined(RIN_USERSPACE)
+    const RinLocaleTimeExtras* extras;
+    const char* era_format = NULL;
+    if (modifier != 'E') return fallback;
+    extras = rin_locale_l_time_extras(state->locale);
+    if (!extras) return fallback;
+    if (conversion == 'c') era_format = extras->era_date_time_format;
+    else if (conversion == 'x') era_format = extras->era_date_format;
+    else if (conversion == 'X') era_format = extras->era_time_format;
+    return era_format && era_format[0] != '\0' ? era_format : fallback;
+#else
+    (void)state;
+    (void)modifier;
+    (void)conversion;
+    return fallback;
+#endif
+}
+
 static inline int _strptime_parse(const char** input_output,
                                   const char* format,
                                   RinStrptimeState* state,
@@ -2493,31 +2594,52 @@ static inline int _strptime_parse(const char** input_output,
                 ++input;
                 break;
             case 'Y':
+                if (modifier == 'E' && _strptime_match_era_name(state, &input)) {
+                    /* %EY: 元号名のあとに元号年を続ける。 */
+                    if (!_strptime_parse_field(state, modifier, &input, 1, 4,
+                                               1, 9999, &parsed))
+                        return 0;
+                    state->era_year = parsed;
+                    state->has_era_year = 1;
+                    break;
+                }
                 if ((state->fields & RIN_STRPTIME_YEAR) != 0u ||
                     state->has_century || state->has_year_two_digits ||
-                    !_strptime_parse_int(&input, 1, 4, 0, 9999, &parsed))
+                    !_strptime_parse_field(state, modifier, &input, 1, 4, 0, 9999, &parsed))
                     return 0;
                 state->value.tm_year = parsed - 1900;
                 state->fields |= RIN_STRPTIME_YEAR;
                 break;
             case 'C':
+                /* %EC: 元号名。一致しない場合は基底の世紀として解析する。 */
+                if (modifier == 'E' && _strptime_match_era_name(state, &input))
+                    break;
                 if ((state->fields & RIN_STRPTIME_YEAR) != 0u ||
                     state->has_century ||
-                    !_strptime_parse_int(&input, 1, 2, 0, 99, &parsed))
+                    !_strptime_parse_field(state, modifier, &input, 1, 2, 0, 99, &parsed))
                     return 0;
                 state->century = parsed;
                 state->has_century = 1;
                 break;
             case 'y':
+                if (modifier == 'E' && state->has_era) {
+                    /* %Ey: 直前に一致した元号の元号年。 */
+                    if (!_strptime_parse_field(state, modifier, &input, 1, 4,
+                                               1, 9999, &parsed))
+                        return 0;
+                    state->era_year = parsed;
+                    state->has_era_year = 1;
+                    break;
+                }
                 if ((state->fields & RIN_STRPTIME_YEAR) != 0u ||
                     state->has_year_two_digits ||
-                    !_strptime_parse_int(&input, 1, 2, 0, 99, &parsed))
+                    !_strptime_parse_field(state, modifier, &input, 1, 2, 0, 99, &parsed))
                     return 0;
                 state->year_two_digits = parsed;
                 state->has_year_two_digits = 1;
                 break;
             case 'm':
-                if (!_strptime_parse_int(&input, 1, 2, 1, 12, &parsed) ||
+                if (!_strptime_parse_field(state, modifier, &input, 1, 2, 1, 12, &parsed) ||
                     !_strptime_assign(state, RIN_STRPTIME_MONTH,
                                       &state->value.tm_mon, parsed - 1))
                     return 0;
@@ -2536,28 +2658,28 @@ static inline int _strptime_parse(const char** input_output,
                     return 0;
                 break;
             case 'd':
-                if (!_strptime_parse_int(&input, 1, 2, 1, 31, &parsed) ||
+                if (!_strptime_parse_field(state, modifier, &input, 1, 2, 1, 31, &parsed) ||
                     !_strptime_assign(state, RIN_STRPTIME_MDAY,
                                       &state->value.tm_mday, parsed))
                     return 0;
                 break;
             case 'e':
                 if (*input == ' ') ++input;
-                if (!_strptime_parse_int(&input, 1, 2, 1, 31, &parsed) ||
+                if (!_strptime_parse_field(state, modifier, &input, 1, 2, 1, 31, &parsed) ||
                     !_strptime_assign(state, RIN_STRPTIME_MDAY,
                                       &state->value.tm_mday, parsed))
                     return 0;
                 break;
             case 'H':
                 if ((state->fields & RIN_STRPTIME_HOUR_12) != 0u ||
-                    !_strptime_parse_int(&input, 1, 2, 0, 23, &parsed) ||
+                    !_strptime_parse_field(state, modifier, &input, 1, 2, 0, 23, &parsed) ||
                     !_strptime_assign(state, RIN_STRPTIME_HOUR_24,
                                       &state->value.tm_hour, parsed))
                     return 0;
                 break;
             case 'I':
                 if ((state->fields & RIN_STRPTIME_HOUR_24) != 0u ||
-                    !_strptime_parse_int(&input, 1, 2, 1, 12, &parsed) ||
+                    !_strptime_parse_field(state, modifier, &input, 1, 2, 1, 12, &parsed) ||
                     ((state->fields & RIN_STRPTIME_HOUR_12) != 0u &&
                      state->hour_twelve != parsed))
                     return 0;
@@ -2565,13 +2687,13 @@ static inline int _strptime_parse(const char** input_output,
                 state->hour_twelve = parsed;
                 break;
             case 'M':
-                if (!_strptime_parse_int(&input, 1, 2, 0, 59, &parsed) ||
+                if (!_strptime_parse_field(state, modifier, &input, 1, 2, 0, 59, &parsed) ||
                     !_strptime_assign(state, RIN_STRPTIME_MINUTE,
                                       &state->value.tm_min, parsed))
                     return 0;
                 break;
             case 'S':
-                if (!_strptime_parse_int(&input, 1, 2, 0, 60, &parsed) ||
+                if (!_strptime_parse_field(state, modifier, &input, 1, 2, 0, 60, &parsed) ||
                     !_strptime_assign(state, RIN_STRPTIME_SECOND,
                                       &state->value.tm_sec, parsed))
                     return 0;
@@ -2617,7 +2739,7 @@ static inline int _strptime_parse(const char** input_output,
             case 'k':
                 if (*input == ' ') ++input;
                 if ((state->fields & RIN_STRPTIME_HOUR_12) != 0u ||
-                    !_strptime_parse_int(&input, 1, 2, 0, 23, &parsed) ||
+                    !_strptime_parse_field(state, modifier, &input, 1, 2, 0, 23, &parsed) ||
                     !_strptime_assign(state, RIN_STRPTIME_HOUR_24,
                                       &state->value.tm_hour, parsed))
                     return 0;
@@ -2625,7 +2747,7 @@ static inline int _strptime_parse(const char** input_output,
             case 'l':
                 if (*input == ' ') ++input;
                 if ((state->fields & RIN_STRPTIME_HOUR_24) != 0u ||
-                    !_strptime_parse_int(&input, 1, 2, 1, 12, &parsed) ||
+                    !_strptime_parse_field(state, modifier, &input, 1, 2, 1, 12, &parsed) ||
                     ((state->fields & RIN_STRPTIME_HOUR_12) != 0u &&
                      state->hour_twelve != parsed))
                     return 0;
@@ -2687,7 +2809,7 @@ static inline int _strptime_parse(const char** input_output,
             }
             case 'U':
             case 'W':
-                if (!_strptime_parse_int(&input, 1, 2, 0, 53, &parsed) ||
+                if (!_strptime_parse_field(state, modifier, &input, 1, 2, 0, 53, &parsed) ||
                     ((state->fields & RIN_STRPTIME_WEEK_NUMBER) != 0u &&
                      (state->week_number != parsed ||
                       state->week_starts_monday != (*format == 'W'))))
@@ -2697,14 +2819,14 @@ static inline int _strptime_parse(const char** input_output,
                 state->week_starts_monday = *format == 'W';
                 break;
             case 'G':
-                if (!_strptime_parse_int(&input, 1, 4, 1, 9999, &parsed) ||
+                if (!_strptime_parse_field(state, modifier, &input, 1, 4, 1, 9999, &parsed) ||
                     (state->has_iso_year && state->iso_year != parsed))
                     return 0;
                 state->has_iso_year = 1;
                 state->iso_year = parsed;
                 break;
             case 'g':
-                if (!_strptime_parse_int(&input, 1, 2, 0, 99, &parsed))
+                if (!_strptime_parse_field(state, modifier, &input, 1, 2, 0, 99, &parsed))
                     return 0;
                 parsed = parsed >= 69 ? 1900 + parsed : 2000 + parsed;
                 if (state->has_iso_year && state->iso_year != parsed)
@@ -2713,7 +2835,7 @@ static inline int _strptime_parse(const char** input_output,
                 state->iso_year = parsed;
                 break;
             case 'V':
-                if (!_strptime_parse_int(&input, 1, 2, 1, 53, &parsed) ||
+                if (!_strptime_parse_field(state, modifier, &input, 1, 2, 1, 53, &parsed) ||
                     ((state->fields & RIN_STRPTIME_ISO_WEEK) != 0u &&
                      state->iso_week != parsed))
                     return 0;
@@ -2721,19 +2843,19 @@ static inline int _strptime_parse(const char** input_output,
                 state->iso_week = parsed;
                 break;
             case 'j':
-                if (!_strptime_parse_int(&input, 1, 3, 1, 366, &parsed) ||
+                if (!_strptime_parse_field(state, modifier, &input, 1, 3, 1, 366, &parsed) ||
                     !_strptime_assign(state, RIN_STRPTIME_YDAY,
                                       &state->value.tm_yday, parsed - 1))
                     return 0;
                 break;
             case 'w':
-                if (!_strptime_parse_int(&input, 1, 1, 0, 6, &parsed) ||
+                if (!_strptime_parse_field(state, modifier, &input, 1, 1, 0, 6, &parsed) ||
                     !_strptime_assign(state, RIN_STRPTIME_WDAY,
                                       &state->value.tm_wday, parsed))
                     return 0;
                 break;
             case 'u':
-                if (!_strptime_parse_int(&input, 1, 1, 1, 7, &parsed) ||
+                if (!_strptime_parse_field(state, modifier, &input, 1, 1, 1, 7, &parsed) ||
                     !_strptime_assign(state, RIN_STRPTIME_WDAY,
                                       &state->value.tm_wday,
                                       parsed == 7 ? 0 : parsed))
@@ -2761,7 +2883,8 @@ static inline int _strptime_parse(const char** input_output,
                     return 0;
                 break;
             case 'c':
-                if (!_strptime_parse(&input, date_time_format,
+                if (!_strptime_parse(&input,
+                                     _strptime_select_format(state, modifier, 'c', date_time_format),
                                      state, depth + 1u))
                     return 0;
                 break;
@@ -2778,7 +2901,9 @@ static inline int _strptime_parse(const char** input_output,
                     return 0;
                 break;
             case 'X':
-                if (!_strptime_parse(&input, time_format, state, depth + 1u))
+                if (!_strptime_parse(&input,
+                                     _strptime_select_format(state, modifier, 'X', time_format),
+                                     state, depth + 1u))
                     return 0;
                 break;
             case 'r':
@@ -2787,7 +2912,9 @@ static inline int _strptime_parse(const char** input_output,
                     return 0;
                 break;
             case 'x':
-                if (!_strptime_parse(&input, date_format, state, depth + 1u))
+                if (!_strptime_parse(&input,
+                                     _strptime_select_format(state, modifier, 'x', date_format),
+                                     state, depth + 1u))
                     return 0;
                 break;
             default:
@@ -2812,6 +2939,18 @@ static inline int _strptime_finish(RinStrptimeState* state) {
                 : 2000 + state->year_two_digits;
         }
         state->value.tm_year = year - 1900;
+        state->fields |= RIN_STRPTIME_YEAR;
+    }
+    if (state->has_era && state->has_era_year) {
+        /* 元号年は元号の開始年を基準に西暦へ換算する。 */
+        int era_year;
+        if (state->era_year < state->era_first_year) return 0;
+        era_year = state->era_start_year +
+                   (state->era_year - state->era_first_year);
+        if ((state->fields & RIN_STRPTIME_YEAR) != 0u &&
+            state->value.tm_year != era_year - 1900)
+            return 0;
+        state->value.tm_year = era_year - 1900;
         state->fields |= RIN_STRPTIME_YEAR;
     }
     if (state->has_meridiem) {
@@ -2963,6 +3102,11 @@ static inline char* strptime(const char* s, const char* format, struct tm* tm) {
     state.iso_week = 0;
     state.has_iso_year = 0;
     state.has_iso_weekday = 0;
+    state.has_era = 0;
+    state.era_start_year = 0;
+    state.era_first_year = 0;
+    state.era_year = 0;
+    state.has_era_year = 0;
     if (!_strptime_parse(&input, format, &state, 0u) ||
         !_strptime_finish(&state))
         return NULL;
@@ -2995,6 +3139,11 @@ static inline char* strptime_l(const char* s, const char* format,
     state.iso_week = 0;
     state.has_iso_year = 0;
     state.has_iso_weekday = 0;
+    state.has_era = 0;
+    state.era_start_year = 0;
+    state.era_first_year = 0;
+    state.era_year = 0;
+    state.has_era_year = 0;
     if (!_strptime_parse(&input, format, &state, 0u) ||
         !_strptime_finish(&state))
         return NULL;
