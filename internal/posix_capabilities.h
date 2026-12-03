@@ -7,6 +7,16 @@
 #define RIN_POSIX_VERSION_VALUE 200809L
 #define RIN_POSIX_OPTION_UNSUPPORTED (-1L)
 
+/* Hosted Windows builds route every syscall through the ENOSYS frontend, so
+ * the RIN_USERSPACE-gated runtimes (spawn, barriers, shm, mq, aio, spin
+ * locks) cannot work there even when RIN_USERSPACE is defined. */
+#if defined(_WIN32) && \
+    (!defined(RIN_FREESTANDING) || !(RIN_FREESTANDING))
+#define RIN_POSIX_CAP_HOSTED_WINDOWS 1
+#else
+#define RIN_POSIX_CAP_HOSTED_WINDOWS 0
+#endif
+
 #if defined(_WIN32) && \
     (!defined(RIN_FREESTANDING) || !(RIN_FREESTANDING))
 #define RIN_POSIX_CAP_SAVED_IDS RIN_POSIX_OPTION_UNSUPPORTED
@@ -67,7 +77,7 @@
 #define RIN_POSIX_CAP_THREAD_ROBUST_PRIO_INHERIT RIN_POSIX_VERSION_VALUE
 #endif
 
-#if defined(RIN_USERSPACE)
+#if defined(RIN_USERSPACE) && !RIN_POSIX_CAP_HOSTED_WINDOWS
 #define RIN_POSIX_CAP_MESSAGE_PASSING RIN_POSIX_VERSION_VALUE
 #define RIN_POSIX_CAP_SHARED_MEMORY_OBJECTS RIN_POSIX_VERSION_VALUE
 #define RIN_POSIX_CAP_ASYNCHRONOUS_IO RIN_POSIX_VERSION_VALUE
@@ -95,7 +105,7 @@
 #define RIN_POSIX_CAP_SPAWN RIN_POSIX_OPTION_UNSUPPORTED
 #endif
 
-#if defined(RIN_USERSPACE) && \
+#if defined(RIN_USERSPACE) && !RIN_POSIX_CAP_HOSTED_WINDOWS && \
     (defined(__i386__) || defined(__x86_64__) || defined(_M_IX86) || \
      defined(_M_X64))
 #define RIN_POSIX_CAP_SPIN_LOCKS RIN_POSIX_VERSION_VALUE
