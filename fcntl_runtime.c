@@ -123,6 +123,12 @@ int shm_unlink(const char* name) {
     return unlinkat(AT_FDCWD, path, 0);
 }
 
+#ifndef MFD_ALLOW_SEALING
+#define MFD_ALLOW_SEALING 0x0002U
+#endif
+/* Private kernel command: register create flags for a freshly created memfd. */
+#define RIN_MEMFD_REGISTER_SEALS_CMD 0x52494E02
+
 int memfd_create(const char* name, unsigned int flags) {
     static const char debug_label_xattr[] = "user.rinos.memfd.name";
     static const char debug_label_prefix[] = "memfd:";
@@ -135,7 +141,7 @@ int memfd_create(const char* name, unsigned int flags) {
         errno = EFAULT;
         return -1;
     }
-    if ((flags & ~(MFD_CLOEXEC | __RIN_O_CLOFORK)) != 0u) {
+    if ((flags & ~(MFD_CLOEXEC | MFD_ALLOW_SEALING | __RIN_O_CLOFORK)) != 0u) {
         errno = EINVAL;
         return -1;
     }
@@ -164,6 +170,18 @@ int memfd_create(const char* name, unsigned int flags) {
                         ? __RIN_O_CLOFORK : 0),
                 0600);
     if (fd < 0) return -1;
+
+    /* Only memfds created with MFD_ALLOW_SEALING are registered in the
+     * kernel seal table; every other memfd rejects F_ADD_SEALS with EPERM. */
+    if ((flags & MFD_ALLOW_SEALING) != 0u) {
+        if (fcntl(fd, (int)RIN_MEMFD_REGISTER_SEALS_CMD,
+                  (unsigned int)MFD_ALLOW_SEALING) != 0) {
+            int saved_errno = errno;
+            (void)_rin_unistd_close_status_internal(fd);
+            errno = saved_errno;
+            return -1;
+        }
+    }
 
     memcpy(debug_label, debug_label_prefix, sizeof(debug_label_prefix) - 1u);
     memcpy(debug_label + sizeof(debug_label_prefix) - 1u,
