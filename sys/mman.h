@@ -730,6 +730,9 @@ int shm_unlink(const char* name);
 #ifndef MFD_CLOEXEC
 #define MFD_CLOEXEC 0x0001U
 #endif
+#ifndef MFD_ALLOW_SEALING
+#define MFD_ALLOW_SEALING 0x0002U
+#endif
 #if defined(__RIN_FEATURES_GNU) || defined(__RIN_FEATURES_DEFAULT)
 #ifndef MFD_CLOFORK
 #define MFD_CLOFORK 0x00020000U

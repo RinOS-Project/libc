@@ -84,6 +84,14 @@ extern "C" {
 #define F_SETLKW    7   /* ロックを設定 (ブロッキング) */
 #define F_SETPIPE_SZ 1031 /* Change pipe capacity */
 #define F_GETPIPE_SZ 1032 /* Query pipe capacity */
+/* memfd seal commands and bits (Linux-compatible values). */
+#define F_ADD_SEALS 1033
+#define F_GET_SEALS 1034
+#define F_SEAL_SEAL 0x0001
+#define F_SEAL_SHRINK 0x0002
+#define F_SEAL_GROW 0x0004
+#define F_SEAL_WRITE 0x0008
+#define F_SEAL_FUTURE_WRITE 0x0010
 
 /* ファイルディスクリプタフラグ */
 #define FD_CLOEXEC  1   /* exec時にクローズ */
