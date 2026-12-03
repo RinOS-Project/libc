@@ -110,6 +110,10 @@ static inline int _rin_stdio_win_open_flags(unsigned int flags)
 #define F_GETFL 3 /* RinOS value; see fcntl.h */
 #endif
 #define _RIN_STDIO_WIN_FD_TABLE_SIZE 1024
+#define SEEK_END_HOST 2 /* MSVCRT SEEK_END */
+#ifndef F_SETFL
+#define F_SETFL 4 /* RinOS value; see fcntl.h */
+#endif
 /* The tracked marker lives above every open-flag bit, so it cannot clash with
  * an access mode or O_APPEND. */
 #define _RIN_STDIO_WIN_FD_TRACKED 0x80000000u
@@ -133,6 +137,27 @@ static inline intptr_t _rin_stdio_win_fd_status(int fd)
         (_rin_stdio_win_fd_flags[fd] & _RIN_STDIO_WIN_FD_TRACKED) == 0u)
         return -(intptr_t)EBADF;
     return (intptr_t)(_rin_stdio_win_fd_flags[fd] & ~_RIN_STDIO_WIN_FD_TRACKED);
+}
+
+/* Only O_APPEND can change on an existing descriptor.  Descriptors that were
+ * not opened through this adapter stay fail-closed (EBADF), like F_GETFL. */
+static inline int _rin_stdio_win_fd_append(int fd)
+{
+    if (fd < 0 || fd >= _RIN_STDIO_WIN_FD_TABLE_SIZE) return 0;
+    return (_rin_stdio_win_fd_flags[fd] & _RIN_STDIO_WIN_FD_TRACKED) != 0u &&
+           (_rin_stdio_win_fd_flags[fd] & O_APPEND) != 0u;
+}
+
+static inline intptr_t _rin_stdio_win_fd_set_append(int fd, unsigned int arg)
+{
+    unsigned int flags;
+    if (fd < 0 || fd >= _RIN_STDIO_WIN_FD_TABLE_SIZE ||
+        (_rin_stdio_win_fd_flags[fd] & _RIN_STDIO_WIN_FD_TRACKED) == 0u)
+        return -(intptr_t)EBADF;
+    flags = _rin_stdio_win_fd_flags[fd] & ~(unsigned int)O_APPEND;
+    flags |= arg & (unsigned int)O_APPEND;
+    _rin_stdio_win_fd_flags[fd] = flags | _RIN_STDIO_WIN_FD_TRACKED;
+    return 0;
 }
 
 static inline intptr_t _rin_stdio_win_syscall0(uintptr_t number)
@@ -179,10 +204,20 @@ static inline intptr_t _rin_stdio_win_syscall3(uintptr_t number,
         case SYS_READ:
             return _rin_stdio_win_result_int(
                 _rin_host_read((int)a1, (void*)a2, (unsigned int)a3));
-        case SYS_WRITE:
+        case SYS_WRITE: {
+            /* MSVCRT honours O_APPEND only for handles opened with it.  A
+             * descriptor whose status later gained O_APPEND through F_SETFL
+             * is moved to end-of-file before each write, which keeps the
+             * append contract for fdopen(fd, "a") on an existing handle. */
+            if (_rin_stdio_win_fd_append((int)a1)) {
+                long long end = _rin_host_lseeki64((int)a1, 0, SEEK_END_HOST);
+                if (end < 0)
+                    return -(intptr_t)_rin_stdio_win_errno(*_rin_host_errno());
+            }
             return _rin_stdio_win_result_int(
                 _rin_host_write((int)a1, (const void*)a2,
                                 (unsigned int)a3));
+        }
         case SYS_OPEN: {
             int fd = _rin_host_open(
                 (const char*)a1,
@@ -204,7 +239,10 @@ static inline intptr_t _rin_stdio_win_syscall3(uintptr_t number,
         case SYS_FCNTL:
             if ((unsigned int)a2 == (unsigned int)F_GETFL)
                 return _rin_stdio_win_fd_status((int)a1);
-            /* Descriptor status changes are not supported on the host. */
+            if ((unsigned int)a2 == (unsigned int)F_SETFL)
+                return _rin_stdio_win_fd_set_append((int)a1,
+                                                    (unsigned int)a3);
+            /* Other descriptor status changes are not supported on the host. */
             return -(intptr_t)ENOSYS;
         default:
             return -(intptr_t)ENOSYS;
